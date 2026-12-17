@@ -136,6 +136,8 @@ class JobService:
         text = command.text.strip()
         if not text:
             raise DomainError(ErrorType.INVALID_INPUT, "text is required")
+        if not subtitle:
+            _reject_ass_outside_subtitle_mode(text, command.source_filename)
         if subtitle:
             output_format = OutputFormat.MP3
             voice = None
@@ -888,6 +890,15 @@ def sanitize_source_name(filename: str | None) -> str | None:
     cleaned = _UNSAFE_NAME.sub("_", stem)
     cleaned = re.sub(r"_+", "_", cleaned).strip("._")[:80]
     return cleaned or None
+
+
+def _reject_ass_outside_subtitle_mode(text: str, filename: str | None) -> None:
+    """Audio modes would voice raw ``Dialogue:`` markup, so ASS stays translate-only."""
+    is_ass_name = filename is not None and filename.strip().lower().endswith(".ass")
+    if is_ass_name or detect_document_format(text) is DocumentFormat.ASS:
+        raise DomainError(
+            ErrorType.INVALID_INPUT, "ASS subtitles are only supported in subtitle mode"
+        )
 
 
 def _parse_document_format(value: str | None) -> DocumentFormat:
