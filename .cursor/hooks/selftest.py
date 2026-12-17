@@ -86,13 +86,60 @@ def check_claude_hooks() -> None:
         good.write_text("class JobStatus:\n    QUEUED = 'queued'\n", encoding="utf-8")
         assert run_claude("post_edit.py", {"tool_input": {"file_path": str(good)}}) == {}
 
-    # files outside the project (scratch) are not scanned
+    # files outside the project (scratch) are neither formatted nor scanned
     with tempfile.TemporaryDirectory() as tmp:
         outside = Path(tmp) / "x.py"
-        outside.write_text("from edge_tts import Communicate\n", encoding="utf-8")
+        source = "from edge_tts import Communicate\nx=( 1, )\n"
+        outside.write_text(source, encoding="utf-8")
         assert run_claude("post_edit.py", {"tool_input": {"file_path": str(outside)}}) == {}
+        assert outside.read_text(encoding="utf-8") == source
 
     assert run_claude("post_edit.py", {"tool_input": {"file_path": "/nonexistent.py"}}) == {}
+
+
+def check_force_push() -> None:
+    """Deny real force-pushes; allow commands that only mention one as text."""
+    from before_shell import classify
+
+    force = "git push --force"
+    deny = [
+        force + " origin main",
+        "git push -f origin main",
+        "git push -uf origin x",
+        "git push --force-with-lease origin x",
+        "git push origin +main",
+        "cd repo && " + force,
+        "echo hi; " + force,
+        "echo hi\n" + force,
+        "true || " + force,
+        "git -C /repo push --force",
+        "git -c core.x=1 push -f",
+        "sudo GIT_TRACE=1 " + force,
+        "/usr/bin/git push --force",
+        "( " + force + " )",
+        "bash -c '" + force + "'",
+        'bash -lc "' + force + '"',
+        "eval '" + force + "'",
+        'echo "$(' + force + ')"',
+        "echo `" + force + "`",
+        "bash <<'EOF'\n" + force + "\nEOF",
+        "echo 'unclosed; " + force,  # cannot tokenize: falls back to the text match
+    ]
+    allow = [
+        "git push -u origin feat",
+        "git push origin main",
+        "git push origin HEAD:refs/heads/x",
+        "git fetch -f origin",
+        "echo '" + force + "'",
+        "grep -n '" + force + "' file",
+        "git commit -m 'block " + force + "'",
+        'gh api x -f body="run ' + force + '"',
+        "cat > f.md <<'EOF'\nrun `" + force + "`\n" + force + "\nEOF\ngh api x -F body=@f.md",
+    ]
+    for command in deny:
+        assert classify(command)[0] == "deny", command
+    for command in allow:
+        assert classify(command)[0] == "allow", command
 
 
 def main() -> int:
@@ -199,6 +246,7 @@ def main() -> int:
     findings = lib.scan_unsafe_code(unsafe)
     assert any(f.rule == "shell_true" for f in findings), findings
 
+    check_force_push()
     check_claude_hooks()
 
     print("all hook checks passed")

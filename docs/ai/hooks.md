@@ -16,6 +16,7 @@ Do not add prompt-hooks for architecture taste. If a check needs judgment, put i
 ### beforeShellExecution → `before_shell.py`
 
 - **Purpose:** Block force-push and `rm -rf /`; ask on `ffmpeg` via `sh -c` or shell expansion, and on echoing credential env vars.
+- **Force-push detection:** `classify` tokenizes the command with `shlex` and denies only a real `git … push` with `--force*`, a short flag containing `f`, or a `+refspec`. It looks through `&&` / `;` / newlines, `sudo` / env prefixes, `git -C`, `bash -c`, `eval`, `$(…)` / backticks, and heredocs fed to a shell. Text that only mentions a force-push (quoted strings, commit messages, heredoc bodies written to a file) is allowed. If the command cannot be tokenized, it falls back to the old regex, which may over-block. The cases live in `selftest.py` (`check_force_push`).
 - **Trigger:** Agent shell commands.
 - **Output:** `{ permission, user_message, agent_message }`.
 - **Failure:** Fail-open (command runs) unless Cursor is configured otherwise. This hook does **not** set `failClosed` so a parser bug cannot freeze the terminal.
