@@ -38,14 +38,17 @@ from app.application.pipeline.narrate_plan import (
     save_narrate_plan,
 )
 from app.application.pipeline.normalize import normalize_chunk
-from app.application.pipeline.parse import is_srt_document, parse_source, prepare_narration_text
+from app.application.pipeline.parse import is_srt_document, parse_source
 from app.application.pipeline.parse_srt import parse_srt_cues, serialize_srt_cues
 from app.application.pipeline.retry import with_chunk_retry
 from app.application.pipeline.speech_normalization import normalization_problem
 from app.application.pipeline.subtitle_batch import (
+    TextLine,
     estimate_duration_ms,
     join_batch,
     pack_batches,
+    plan_text_units,
+    render_text_layout,
     split_batch,
 )
 from app.application.pipeline.subtitle_formats import (
@@ -431,22 +434,13 @@ class PipelineOrchestrator:
         if doc is not None and job.document_format is not doc.format:
             job = replace(job, document_format=doc.format)
         groups: list[list[int]] = []
-        layout: list[int | None] | None = None
+        layout: list[TextLine] | None = None
         if doc is not None:
             groups = group_sentences(doc.cues)
             units = [" ".join(doc.cues[index].text for index in group) for group in groups]
             line_total = sum(1 for cue in doc.cues if cue.translatable)
         else:
-            prepared = prepare_narration_text(text)
-            units = []
-            layout = []
-            for line in prepared.split("\n") if prepared else []:
-                collapsed = " ".join(line.split())
-                if collapsed:
-                    layout.append(len(units))
-                    units.append(collapsed)
-                else:
-                    layout.append(None)
+            units, layout = plan_text_units(text)
             line_total = len(units)
             if not units:
                 raise DomainError(ErrorType.INVALID_INPUT, "text is required")
@@ -1717,21 +1711,14 @@ def _compose_subtitle_text(
     job: Job,
     doc: SubtitleDocument | None,
     groups: list[list[int]],
-    layout: list[int | None] | None,
+    layout: list[TextLine] | None,
     translated_units: list[str],
 ) -> str:
     if doc is not None:
         return render_document(doc, assign_cue_texts(doc.cues, groups, translated_units))
     fmt = job.document_format
     if fmt is None or fmt is DocumentFormat.TXT:
-        lines: list[str] = []
-        for item in layout or []:
-            if item is None:
-                lines.append("")
-            else:
-                lines.append(translated_units[item] or "")
-        body = "\n".join(lines)
-        return body + "\n" if body else ""
+        return render_text_layout(layout or [], translated_units)
     cues: list[tuple[int, int, str]] = []
     cursor = 0
     for line in translated_units:

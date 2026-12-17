@@ -268,6 +268,22 @@ def test_text_input_txt_keeps_layout(tmp_path: Path) -> None:
     assert len(out.strip().split("\n")) == 4
 
 
+def test_text_input_txt_keeps_dividers_and_blank_runs(tmp_path: Path) -> None:
+    translation = FakeTranslationProvider(["en-US", "vi-VN"])
+    out = _output(
+        tmp_path,
+        "Scene one.\n\n\n\n***\nScene two.\n----\nEnd.",
+        document_format=DocumentFormat.TXT,
+        translation=translation,
+    )
+    lines = out.rstrip("\n").split("\n")
+    assert lines[1:5] == ["", "", "", "***"]
+    assert lines[6] == "----"
+    assert len(lines) == 8
+    sent = "\n".join(text for text, _, _ in translation.calls)
+    assert "***" not in sent and "----" not in sent
+
+
 def test_text_input_exports_srt_vtt_and_ass(tmp_path: Path) -> None:
     text = "Hello.\nWorld."
     srt = _output(tmp_path / "srt", text, document_format=DocumentFormat.SRT)
