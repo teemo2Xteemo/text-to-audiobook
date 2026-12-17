@@ -141,6 +141,15 @@ class _BudgetYield(Exception):
         super().__init__(job.id)
 
 
+class _BatchPaused(Exception):
+    """A batch stopped between per-line calls at the run budget.
+
+    Raised inside one chunk only. The chunk queue turns it into a ``_BudgetYield``
+    with the current job once every in-flight call has finished, so no sibling
+    batch is cancelled and its paid output is checkpointed.
+    """
+
+
 class PipelineOrchestrator:
     def __init__(
         self,
@@ -715,8 +724,10 @@ class PipelineOrchestrator:
             job = replace(job, chunk_current=completed_count)
             await self._jobs.save(job)
 
+        paused = False
+
         async def _process_chunk(chunk: Chunk) -> None:
-            nonlocal job, completed_count
+            nonlocal job, completed_count, paused
             try:
                 path = workspace / "chunks" / f"{chunk.id}.translated.txt"
                 if not checkpoints.is_complete(chunk.id, STAGE_TRANSLATED):
@@ -752,14 +763,19 @@ class PipelineOrchestrator:
                                 provider=self._translation,
                             )
 
-                        translated = await with_chunk_retry(
-                            _translate,
-                            policy=self._retry_policy,
-                            sleep=self._sleep,
-                            job_id=job.id,
-                            chunk_id=chunk.id,
-                            stage=STAGE_TRANSLATED,
-                        )
+                        try:
+                            translated = await with_chunk_retry(
+                                _translate,
+                                policy=self._retry_policy,
+                                sleep=self._sleep,
+                                job_id=job.id,
+                                chunk_id=chunk.id,
+                                stage=STAGE_TRANSLATED,
+                            )
+                        except _BatchPaused:
+                            # Finished lines are checkpointed; the chunk resumes next run.
+                            paused = True
+                            return
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text(translated, encoding="utf-8")
                         async with lock:
@@ -813,7 +829,7 @@ class PipelineOrchestrator:
             _process_chunk,
             worker_count=min(effective_concurrency, queue.qsize()),
         )
-        if self._budget_exhausted() and not queue.empty():
+        if paused or (self._budget_exhausted() and not queue.empty()):
             raise _BudgetYield(job)
         return job
 
@@ -860,7 +876,7 @@ class PipelineOrchestrator:
 
         for index in missing:
             if self._budget_exhausted() and any(value is not None for value in sentences):
-                raise _BudgetYield(job)
+                raise _BatchPaused(chunk.id)
             line = source_lines[index]
             sentence_id = _sentence_id(chunk.id, index)
             path = workspace / "chunks" / f"{sentence_id}.translated.txt"
