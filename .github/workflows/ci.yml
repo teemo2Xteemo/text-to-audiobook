@@ -68,6 +68,8 @@ jobs:
           python-version: "3.12"
       - name: Hook selftest
         run: python3 .cursor/hooks/selftest.py
+      - name: Claude rules match Cursor rules
+        run: python3 .github/scripts/sync_claude_rules.py --check
       - name: Secret and policy scan
         run: python3 .github/scripts/scan_repo.py
       - name: Compose file is valid

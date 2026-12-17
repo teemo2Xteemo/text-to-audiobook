@@ -11,7 +11,7 @@ DOCKER_COMPOSE ?= docker compose
 
 .PHONY: help setup up up-build down restart logs build dev-hybrid dev-hybrid-build \
 	test-backend test-frontend test lint-backend format-backend typecheck-frontend lint check clean \
-	chapters-eval
+	chapters-eval sync-claude-rules
 
 help: ## Hiển thị hướng dẫn và danh sách các lệnh
 	@echo "Sử dụng: make [lệnh]"
@@ -84,7 +84,11 @@ lint: lint-backend typecheck-frontend ## Kiểm tra toàn bộ mã nguồn (back
 
 check: lint test ## Kiểm tra toàn diện trước khi commit (lint, test, hooks, scan)
 	python3 .cursor/hooks/selftest.py
+	python3 .github/scripts/sync_claude_rules.py --check
 	python3 .github/scripts/scan_repo.py
+
+sync-claude-rules: ## Sinh .claude/rules từ .cursor/rules (nguồn duy nhất)
+	python3 .github/scripts/sync_claude_rules.py
 
 clean: ## Dọn cache host; cache root của Docker thì in lệnh gỡ
 	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
