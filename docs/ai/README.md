@@ -2,6 +2,8 @@
 
 This directory is the human-readable companion to Cursor rules (`.cursor/rules/`) and hooks (`.cursor/hooks.json`).
 
+Claude Code reads [`CLAUDE.md`](../../CLAUDE.md) (which imports `AGENTS.md`) and `.claude/rules/`. Those rules are generated from `.cursor/rules/` by `make sync-claude-rules`; CI fails if they drift. Edit the `.mdc` source only.
+
 The product is a **multilingual story → audiobook** pipeline. Requirements: [`text-story-to-audiobook-requirements.md`](../../text-story-to-audiobook-requirements.md). Chinese → Vietnamese is an **example acceptance path**, not the system design.
 
 ## Read order for agents

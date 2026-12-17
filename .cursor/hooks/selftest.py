@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +30,71 @@ def run(script: str, payload: dict) -> dict:
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
+def run_claude(script: str, payload: dict) -> dict:
+    """Run a Claude Code adapter from .claude/hooks/ the way Claude Code does."""
+    proc = subprocess.run(
+        ["python3", str(ROOT / ".claude" / "hooks" / script)],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        cwd=ROOT,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError((script, proc.returncode, proc.stderr, proc.stdout))
+    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+
+def check_claude_hooks() -> None:
+    def bash(command: str) -> dict:
+        return run_claude(
+            "pre_bash.py",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+            },
+        )
+
+    out = bash("git push --force origin main")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny", out
+
+    out = bash("sh -c 'ffmpeg -i /tmp/a.mp3 out.mp3'")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask", out
+
+    # allow must stay silent so Claude Code's own permission rules still apply
+    assert bash('pytest -m "not integration"') == {}
+    assert run_claude("pre_bash.py", {}) == {}
+    assert run_claude("pre_bash.py", {"tool_input": "not-a-dict"}) == {}
+
+    with tempfile.TemporaryDirectory(dir=ROOT / "backend" / "app" / "domain") as tmp:
+        bad = Path(tmp) / "leak.py"
+        bad.write_text("from edge_tts import Communicate\n", encoding="utf-8")
+        out = run_claude(
+            "post_edit.py",
+            {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(bad)},
+            },
+        )
+        context = out["hookSpecificOutput"]["additionalContext"]
+        assert "vendor_import_in_domain" in context, out
+
+        good = Path(tmp) / "ok.py"
+        good.write_text("class JobStatus:\n    QUEUED = 'queued'\n", encoding="utf-8")
+        assert run_claude("post_edit.py", {"tool_input": {"file_path": str(good)}}) == {}
+
+    # files outside the project (scratch) are not scanned
+    with tempfile.TemporaryDirectory() as tmp:
+        outside = Path(tmp) / "x.py"
+        outside.write_text("from edge_tts import Communicate\n", encoding="utf-8")
+        assert run_claude("post_edit.py", {"tool_input": {"file_path": str(outside)}}) == {}
+
+    assert run_claude("post_edit.py", {"tool_input": {"file_path": "/nonexistent.py"}}) == {}
+
+
 def main() -> int:
     out = run(
         "session_start.py",
@@ -44,7 +111,7 @@ def main() -> int:
 
     out = run(
         "before_shell.py",
-        {"command": "pytest -m \"not integration\"", "cwd": str(ROOT), "sandbox": False},
+        {"command": 'pytest -m "not integration"', "cwd": str(ROOT), "sandbox": False},
     )
     assert out["permission"] == "allow", out
 
@@ -131,6 +198,8 @@ def main() -> int:
     unsafe = 'subprocess.run("ffmpeg -i " + path, shell=True)\n'
     findings = lib.scan_unsafe_code(unsafe)
     assert any(f.rule == "shell_true" for f in findings), findings
+
+    check_claude_hooks()
 
     print("all hook checks passed")
     return 0

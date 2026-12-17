@@ -36,6 +36,21 @@ Do not add prompt-hooks for architecture taste. If a check needs judgment, put i
 
 Docs, `.cursor/`, requirements, and tests are skipped for architecture and unsafe-code checks so examples in rules/ADRs/hooks do not self-flag. Secret patterns still apply, except `.cursor/hooks/selftest.py`.
 
+## Claude Code
+
+`.claude/settings.json` wires the same policy into Claude Code through adapters in `.claude/hooks/`. They import the Cursor scripts, so a rule change lands in both agents.
+
+| Claude Code event | Adapter | Reuses |
+| --- | --- | --- |
+| `PreToolUse` (`Bash`) | `pre_bash.py` | `before_shell.classify` |
+| `PostToolUse` (`Write\|Edit\|MultiEdit\|NotebookEdit`) | `post_edit.py` | `after_file_edit.format_file`, `lib.scan_text` |
+
+- `allow` emits nothing, so Claude Code's own permission rules still decide. Only `deny` / `ask` are returned.
+- Findings are returned as `additionalContext`. The scan never rewrites the file, and files outside the project are skipped.
+- Fail-open like the Cursor hooks: an adapter error goes to stderr and the tool call proceeds.
+- No `SessionStart` hook: `CLAUDE.md` (which imports `AGENTS.md`) and the always-apply rules in `.claude/rules/` already carry that context.
+- `selftest.py` covers both the Cursor hooks and the Claude adapters.
+
 ## Recommended hooks (not enabled — tooling missing)
 
 Enable these when the corresponding commands exist and stay under ~30s:

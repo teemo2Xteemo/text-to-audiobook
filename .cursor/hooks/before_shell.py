@@ -37,36 +37,29 @@ ASK: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def main() -> int:
-    payload = load_stdin()
-    command = str(payload.get("command") or "")
-    if not command.strip():
-        emit({"permission": "allow"})
-        return 0
+def classify(command: str) -> tuple[str, str]:
+    """Return (permission, message) for a shell command: allow, ask, or deny.
 
+    Shared by the Cursor hook below and the Claude Code adapter in .claude/hooks/.
+    """
+    if not command.strip():
+        return "allow", ""
     for pattern, message in DENY:
         if pattern.search(command):
-            emit(
-                {
-                    "permission": "deny",
-                    "user_message": message,
-                    "agent_message": message,
-                }
-            )
-            return 0
-
+            return "deny", message
     for pattern, message in ASK:
         if pattern.search(command):
-            emit(
-                {
-                    "permission": "ask",
-                    "user_message": message,
-                    "agent_message": message,
-                }
-            )
-            return 0
+            return "ask", message
+    return "allow", ""
 
-    emit({"permission": "allow"})
+
+def main() -> int:
+    payload = load_stdin()
+    permission, message = classify(str(payload.get("command") or ""))
+    if permission == "allow":
+        emit({"permission": "allow"})
+        return 0
+    emit({"permission": permission, "user_message": message, "agent_message": message})
     return 0
 
 
