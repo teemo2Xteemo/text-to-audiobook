@@ -1,3 +1,4 @@
+from app.application.pipeline.subtitle_formats import parse_document
 from app.application.pipeline.subtitle_sentences import (
     MAX_CUES_PER_SENTENCE,
     group_sentences,
@@ -77,3 +78,26 @@ def test_split_short_translation_keeps_every_cue_nonempty() -> None:
 
 def test_split_long_line_respects_limit() -> None:
     assert all(len(piece) <= 84 for piece in split_long_line("Một câu rất dài. " * 20))
+
+
+def test_ass_events_on_other_tracks_or_out_of_order_never_share_a_sentence() -> None:
+    def cue(start: int, end: int, text: str, track: str) -> CueSlot:
+        return CueSlot(start_ms=start, end_ms=end, text=text, raw=text, track=track)
+
+    cues = [
+        cue(1000, 4000, "Where are we", "0|Default"),
+        cue(1000, 4000, "Tokyo Station", "0|Sign"),
+        cue(4000, 5000, "going now", "0|Default"),
+        cue(2000, 3000, "back in time", "0|Default"),
+    ]
+    assert group_sentences(cues) == [[0], [1], [2], [3]]
+
+
+def test_ass_parse_sets_layer_and_style_track() -> None:
+    doc = parse_document(
+        "[Script Info]\n\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 1,0:00:01.00,0:00:02.00,Sign,,0,0,0,,Tokyo\n"
+    )
+    assert doc is not None
+    assert doc.cues[0].track == "1|Sign"

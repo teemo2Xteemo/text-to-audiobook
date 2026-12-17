@@ -155,7 +155,8 @@ def _is_vtt_document(text: str) -> bool:
 
 def _parse_timed(text: str, fmt: DocumentFormat) -> SubtitleDocument:
     parts: list[str | CueSlot] = []
-    blocks = re.split(r"(\n{2,})", text)
+    # A separator line may hold stray spaces or tabs. It still ends the cue.
+    blocks = re.split(r"(\n(?:[ \t]*\n)+)", text)
     index = 0
     while index < len(blocks):
         content = blocks[index]
@@ -286,7 +287,10 @@ def _split_ass_dialogue(
     raw_prefix = f"{label}:{','.join(fields[:text_field])},"
     start_ms = _ass_time_ms(_field(fields, field_names, "start"))
     end_ms = _ass_time_ms(_field(fields, field_names, "end"))
-    return raw_prefix, _make_slot(start_ms, end_ms, text_value)
+    layer = _field(fields, field_names, "layer").strip()
+    style = _field(fields, field_names, "style").strip()
+    track = f"{layer}|{style}"
+    return raw_prefix, _make_slot(start_ms, end_ms, text_value, track=track)
 
 
 def _field(fields: list[str], names: list[str], name: str) -> str:
@@ -307,7 +311,7 @@ def _ass_time_ms(value: str) -> int:
     return ((hours * 60 + minutes) * 60 + seconds) * 1000 + centis * 10
 
 
-def _make_slot(start_ms: int, end_ms: int, raw: str) -> CueSlot:
+def _make_slot(start_ms: int, end_ms: int, raw: str, *, track: str = "") -> CueSlot:
     prefix_match = _LEADING_OVERRIDE_RE.match(raw)
     prefix = prefix_match.group(0) if prefix_match else ""
     cleaned = raw.replace("\\N", " ").replace("\\n", " ").replace("\\h", " ")
@@ -324,6 +328,7 @@ def _make_slot(start_ms: int, end_ms: int, raw: str) -> CueSlot:
         raw=raw,
         prefix=prefix,
         translatable=translatable,
+        track=track,
     )
 
 

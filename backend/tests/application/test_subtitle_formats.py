@@ -184,3 +184,13 @@ def test_many_cues_keep_count_and_order() -> None:
     assert doc.cues[0].text == "Line 1"
     assert doc.cues[-1].text == "Line 300"
     assert render_document(doc, [cue.raw for cue in doc.cues]) == source
+
+
+def test_srt_separator_with_spaces_still_splits_cues() -> None:
+    source = (
+        "1\n00:00:01,000 --> 00:00:02,000\nHello\n \t\n2\n00:00:03,000 --> 00:00:04,000\nWorld\n"
+    )
+    doc = parse_document(source)
+    assert doc is not None
+    assert [(cue.start_ms, cue.text) for cue in doc.cues] == [(1000, "Hello"), (3000, "World")]
+    assert render_document(doc, [cue.raw for cue in doc.cues]) == source

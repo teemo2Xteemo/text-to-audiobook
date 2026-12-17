@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.application.pipeline.artifact_cache import CacheIdentity, PipelineArtifactCache
 from app.application.pipeline.orchestrator import PipelineOrchestrator
 from app.application.pipeline.subtitle_formats import parse_document
 from app.application.pipeline.subtitle_sentences import group_sentences
@@ -13,6 +14,7 @@ from app.domain.errors import ErrorType
 from app.domain.jobs import Job, JobMode, JobStatus, OutputFormat
 from app.domain.retry import RetryPolicy
 from app.domain.subtitles import DocumentFormat
+from app.infrastructure.artifact_cache_fs import FilesystemArtifactCache
 from app.infrastructure.checkpoint_fs import CheckpointFilesystem
 from tests.fakes import (
     FakeAudioProcessor,
@@ -80,6 +82,7 @@ def _build(
     translation: FakeTranslationProvider | MergingLinesTranslator | None = None,
     max_chars: int = 1200,
     max_attempts: int = 2,
+    artifact_cache: PipelineArtifactCache | None = None,
 ) -> tuple[PipelineOrchestrator, Path, FakeTTSProvider, InMemoryJobStore]:
     workspace = tmp_path / "work" / job.id
     tts = FakeTTSProvider(_voices_for(job.target_language), tmp_path / "tts")
@@ -95,6 +98,7 @@ def _build(
         checkpoint_storage_factory=CheckpointFilesystem,
         retry_policy=RetryPolicy(max_attempts=max_attempts, backoff_seconds=0),
         max_chars=max_chars,
+        artifact_cache=artifact_cache,
     )
     return orchestrator, workspace, tts, store
 
@@ -362,3 +366,86 @@ class _ClockTranslation(FakeTranslationProvider):
     async def translate(self, text: str, source_language: str, target_language: str) -> str:
         self._clock.now += 1
         return await super().translate(text, source_language, target_language)
+
+
+class _MultiLineTranslator(MergingLinesTranslator):
+    """Batch counts fail, and every single-line answer comes back on two lines."""
+
+    async def translate(self, text: str, source_language: str, target_language: str) -> str:
+        result = await super().translate(text, source_language, target_language)
+        if "\n" in text:
+            return result
+        return result.replace(" ", "\n", 1)
+
+
+def test_per_line_fallback_with_line_breaks_keeps_cue_count(tmp_path: Path) -> None:
+    out = _output(tmp_path, SRT_FIVE_CUES, translation=_MultiLineTranslator(["en-US", "vi-VN"]))
+    rendered = parse_document(out)
+    source = parse_document(SRT_FIVE_CUES)
+    assert rendered is not None and source is not None
+    assert [(cue.start_ms, cue.end_ms) for cue in rendered.cues] == [
+        (cue.start_ms, cue.end_ms) for cue in source.cues
+    ]
+    assert "Hello there." in rendered.cues[0].text
+
+
+def test_cached_translation_with_other_line_count_is_not_reused(tmp_path: Path) -> None:
+    source = (
+        "1\n00:00:01,000 --> 00:00:02,000\nHello there.\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\nNow we leave.\n"
+    )
+    cache = PipelineArtifactCache(
+        FilesystemArtifactCache(tmp_path / "cache"),
+        CacheIdentity(
+            translation_provider="fake",
+            translation_model="fake",
+            tts_provider="fake",
+            tts_model="fake",
+        ),
+    )
+    # Another mode cached this text with its two lines merged into one.
+    merged = tmp_path / "merged.txt"
+    merged.write_text("Merged translation.", encoding="utf-8")
+    cache.store_translation(
+        text="Hello there.\nNow we leave.",
+        source_language="en-US",
+        target_language="vi-VN",
+        source=merged,
+        job_id="other-job",
+        chunk_id="chunk-001",
+    )
+    job = _make_job(id="job-cache")
+    orchestrator, workspace, _, _ = _build(tmp_path, job, artifact_cache=cache)
+    result = _run(orchestrator, job, workspace, source)
+    assert result.status is JobStatus.COMPLETED
+    rendered = parse_document((workspace / "output.srt").read_text(encoding="utf-8"))
+    assert rendered is not None
+    # The fake tags a batch once, so only the first line carries the prefix.
+    assert [cue.text for cue in rendered.cues] == ["[vi-VN] Hello there.", "Now we leave."]
+
+
+def test_resume_keeps_saved_batches_when_chunk_size_changes(tmp_path: Path) -> None:
+    blocks = [
+        f"{index}\n00:00:{index:02d},000 --> 00:00:{index:02d},800\nSentence {index} stays.\n"
+        for index in range(1, 7)
+    ]
+    source = "\n".join(blocks)
+    translation = MergingLinesTranslator(["en-US", "vi-VN"], fail_on="Sentence 6 stays.")
+    job = _make_job(id="job-plan")
+    orchestrator, workspace, _, _ = _build(
+        tmp_path, job, translation=translation, max_chars=60, max_attempts=1
+    )
+    failed = _run(orchestrator, job, workspace, source)
+    assert failed.status is JobStatus.FAILED
+
+    # A new deploy with a larger chunk size picks the job up again.
+    translation.calls.clear()
+    resumed_orchestrator, _, _, _ = _build(tmp_path, job, translation=translation, max_chars=5000)
+    finished = _run(resumed_orchestrator, replace_queued(failed), workspace, source)
+    assert finished.status is JobStatus.COMPLETED
+    assert {call[0] for call in translation.calls} == {"Sentence 6 stays."}
+    rendered = parse_document((workspace / "output.srt").read_text(encoding="utf-8"))
+    assert rendered is not None
+    assert [cue.text for cue in rendered.cues] == [
+        f"[vi-VN] Sentence {index} stays." for index in range(1, 7)
+    ]

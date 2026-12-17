@@ -453,15 +453,7 @@ class PipelineOrchestrator:
 
         sample = " ".join(units) if units else text[:8192]
         resolved = await resolve_source_language(sample, job.source_language, self._detector)
-        batches = pack_batches(units, self._max_chars) if units else []
-        chunks = [
-            Chunk(
-                id=f"chunk-{number:03d}",
-                text=join_batch([units[index] for index in batch]),
-                index=number,
-            )
-            for number, batch in enumerate(batches, start=1)
-        ]
+        chunks, batches = self._subtitle_plan(units, workspace, checkpoints)
         job = replace(
             job,
             source_language=resolved,
@@ -504,6 +496,43 @@ class PipelineOrchestrator:
             extra={"job_id": job.id, "chunk_id": None, "stage": "merging"},
         )
         return await self._advance(job, JobStatus.COMPLETED)
+
+    def _subtitle_plan(
+        self,
+        units: list[str],
+        workspace: Path,
+        checkpoints: CheckpointStore,
+    ) -> tuple[list[Chunk], list[list[int]]]:
+        """Reuse the saved batch split so a resume maps ``chunk-NNN`` to the same lines.
+
+        A chunk size change between runs (a budget yield, then a new deploy) must
+        not put a finished chunk's translation onto different cues.
+        """
+        planned = load_narrate_plan(workspace)
+        if planned is not None:
+            batches = _batches_from_plan(planned, units)
+            if batches is not None:
+                return planned, batches
+            # The saved split no longer matches these lines: none of its work applies.
+            stale: set[str] = set()
+            for chunk in planned:
+                stale.add(chunk.id)
+                stale.update(
+                    _sentence_id(chunk.id, index) for index in range(len(chunk.text.split("\n")))
+                )
+            checkpoints.drop(chunk_ids=stale)
+        batches = pack_batches(units, self._max_chars) if units else []
+        chunks = [
+            Chunk(
+                id=f"chunk-{number:03d}",
+                text=join_batch([units[index] for index in batch]),
+                index=number,
+            )
+            for number, batch in enumerate(batches, start=1)
+        ]
+        if chunks:
+            save_narrate_plan(workspace, chunks)
+        return chunks, batches
 
     async def _pass_through_chunks(
         self,
@@ -700,6 +729,10 @@ class PipelineOrchestrator:
                             job_id=job.id,
                             chunk_id=chunk.id,
                         )
+                    if filled and batched and not _batch_fits(chunk.text, path):
+                        # The cache is keyed on text only. Another mode may have
+                        # stored a translation of this text with other line breaks.
+                        filled = False
                     if filled:
                         async with lock:
                             checkpoints.record(chunk.id, STAGE_TRANSLATED, path)
@@ -800,11 +833,10 @@ class PipelineOrchestrator:
             return ""
         sentences: list[str | None] = [None] * len(source_lines)
         for index in range(len(source_lines)):
-            sentence_id = f"{chunk.id}.s{index:03d}"
+            sentence_id = _sentence_id(chunk.id, index)
             path = workspace / "chunks" / f"{sentence_id}.translated.txt"
             if checkpoints.is_complete(sentence_id, STAGE_TRANSLATED):
-                stored = path.read_text(encoding="utf-8").strip()
-                sentences[index] = stored or source_lines[index]
+                sentences[index] = _one_line(path.read_text(encoding="utf-8"), source_lines[index])
         missing = [index for index, value in enumerate(sentences) if value is None]
         if not missing:
             return join_batch([value or "" for value in sentences])
@@ -824,7 +856,7 @@ class PipelineOrchestrator:
             if self._budget_exhausted() and any(value is not None for value in sentences):
                 raise _BudgetYield(job)
             line = source_lines[index]
-            sentence_id = f"{chunk.id}.s{index:03d}"
+            sentence_id = _sentence_id(chunk.id, index)
             path = workspace / "chunks" / f"{sentence_id}.translated.txt"
             filled = False
             if self._artifact_cache is not None:
@@ -845,7 +877,8 @@ class PipelineOrchestrator:
                     provider=self._translation,
                 )
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(translated.strip() or line, encoding="utf-8")
+                # One source line must stay one line, or the batch split drifts.
+                path.write_text(_one_line(translated, line), encoding="utf-8")
                 if self._artifact_cache is not None:
                     self._artifact_cache.store_translation(
                         text=line,
@@ -855,7 +888,8 @@ class PipelineOrchestrator:
                         job_id=job.id,
                         chunk_id=sentence_id,
                     )
-            stored = path.read_text(encoding="utf-8").strip() or line
+            # A cache hit can hold line breaks from another mode's translation.
+            stored = _one_line(path.read_text(encoding="utf-8"), line)
             async with lock:
                 checkpoints.record(sentence_id, STAGE_TRANSLATED, path)
             sentences[index] = stored
@@ -1666,3 +1700,34 @@ def _compose_subtitle_text(
     if not cues:
         raise DomainError(ErrorType.INVALID_INPUT, "text is required")
     return write_timed_document(fmt, cues)
+
+
+def _sentence_id(chunk_id: str, index: int) -> str:
+    return f"{chunk_id}.s{index:03d}"
+
+
+def _one_line(translated: str, fallback: str) -> str:
+    """Collapse a single-line translation onto one line; empty falls back to the source."""
+    return " ".join(translated.split()) or fallback
+
+
+def _batch_fits(source: str, path: Path) -> bool:
+    expected = len([line for line in source.split("\n") if line.strip()])
+    try:
+        return split_batch(path.read_text(encoding="utf-8"), expected) is not None
+    except OSError:
+        return False
+
+
+def _batches_from_plan(planned: list[Chunk], units: list[str]) -> list[list[int]] | None:
+    """Unit indices per saved chunk, or ``None`` when the plan does not match ``units``."""
+    batches: list[list[int]] = []
+    cursor = 0
+    for number, chunk in enumerate(planned, start=1):
+        lines = chunk.text.split("\n")
+        end = cursor + len(lines)
+        if chunk.id != f"chunk-{number:03d}" or units[cursor:end] != lines:
+            return None
+        batches.append(list(range(cursor, end)))
+        cursor = end
+    return batches if cursor == len(units) else None

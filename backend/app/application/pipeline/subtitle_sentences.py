@@ -19,8 +19,9 @@ def group_sentences(cues: Sequence[CueSlot]) -> list[list[int]]:
     """Indices of consecutive translatable cues that form one translation unit.
 
     A group closes on sentence-ending punctuation, before a pause longer than
-    a narration paragraph gap, at ``MAX_CUES_PER_SENTENCE``, or when a
-    non-translatable cue (a sound effect, an empty cue) sits between them.
+    a narration paragraph gap, at ``MAX_CUES_PER_SENTENCE``, when a
+    non-translatable cue (a sound effect, an empty cue) sits between them, or
+    when the next cue is on another ASS track or starts before the previous one.
     """
     groups: list[list[int]] = []
     current: list[int] = []
@@ -33,7 +34,10 @@ def group_sentences(cues: Sequence[CueSlot]) -> list[list[int]]:
         if current:
             previous = cues[current[-1]]
             gap = cue.start_ms - previous.end_ms
-            if gap > SRT_PARAGRAPH_GAP_MS or len(current) >= MAX_CUES_PER_SENTENCE:
+            # ASS events can run at once (signs, layers) or out of order. Mixing
+            # them in one sentence would move text from one line onto another.
+            other_track = cue.track != previous.track or cue.start_ms < previous.start_ms
+            if other_track or gap > SRT_PARAGRAPH_GAP_MS or len(current) >= MAX_CUES_PER_SENTENCE:
                 groups.append(current)
                 current = []
         current.append(index)

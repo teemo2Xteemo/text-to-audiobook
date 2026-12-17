@@ -21,7 +21,8 @@ class CueSlot:
     ``text`` is the plain string sent to translation. ``raw`` is the original
     text field, rendered unchanged when the cue is not translated. ``prefix``
     is a leading ``{...}`` override (for example ``{\\an8}``) reattached after
-    translation.
+    translation. ``track`` names the ASS layer and style; cues on different
+    tracks (signs, a second speaker) never share a sentence.
     """
 
     start_ms: int
@@ -30,6 +31,7 @@ class CueSlot:
     raw: str
     prefix: str = ""
     translatable: bool = True
+    track: str = ""
 
 
 @dataclass(frozen=True)
