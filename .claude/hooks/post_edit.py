@@ -37,12 +37,12 @@ def main() -> int:
         if path is None or not path.is_file():
             return 0
 
-        format_file(path)
-
         project = os.environ.get("CLAUDE_PROJECT_DIR") or str(ROOT)
         rel = repo_relative(str(path), [project])
-        if rel.startswith("/"):  # outside the project (scratch files): not our policy
+        if rel.startswith("/"):  # outside the project (scratch files): not our files
             return 0
+
+        format_file(path)
         text = path.read_text(encoding="utf-8", errors="replace")
         findings = scan_text(rel, text)
         if findings:
