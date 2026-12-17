@@ -13,8 +13,10 @@ from app.domain.ports import LanguageDetector
 
 __all__ = [
     "SRT_PARAGRAPH_GAP_MS",
+    "is_divider_line",
     "is_srt_document",
     "parse_source",
+    "prepare_document_text",
     "prepare_narration_text",
     "strip_srt",
 ]
@@ -32,6 +34,21 @@ _ASS_TAG_RE = re.compile(r"\{[^}]*\}")
 _DIVIDER_LINE_RE = re.compile(r"(?m)^\s*([*=-]\s*){3,}\s*$")
 _CONSECUTIVE_NEWLINES_RE = re.compile(r"\n{3,}")
 _INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u200e\u200f]")
+
+
+def prepare_document_text(text: str) -> str:
+    """Normalize newlines and drop invisible characters. Keeps layout and dividers.
+
+    For a document translator: unlike :func:`prepare_narration_text` it does not
+    remove scene breaks or collapse blank lines.
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return _INVISIBLE_CHARS_RE.sub("", normalized)
+
+
+def is_divider_line(line: str) -> bool:
+    """``***``, ``- - -``, ``====`` and the like: scene breaks with nothing to translate."""
+    return bool(_DIVIDER_LINE_RE.fullmatch(line))
 
 
 def prepare_narration_text(text: str) -> str:

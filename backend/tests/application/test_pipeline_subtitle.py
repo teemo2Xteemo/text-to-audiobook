@@ -83,6 +83,7 @@ def _build(
     max_chars: int = 1200,
     max_attempts: int = 2,
     artifact_cache: PipelineArtifactCache | None = None,
+    translation_concurrency: int = 1,
 ) -> tuple[PipelineOrchestrator, Path, FakeTTSProvider, InMemoryJobStore]:
     workspace = tmp_path / "work" / job.id
     tts = FakeTTSProvider(_voices_for(job.target_language), tmp_path / "tts")
@@ -99,6 +100,7 @@ def _build(
         retry_policy=RetryPolicy(max_attempts=max_attempts, backoff_seconds=0),
         max_chars=max_chars,
         artifact_cache=artifact_cache,
+        translation_concurrency=translation_concurrency,
     )
     return orchestrator, workspace, tts, store
 
@@ -268,6 +270,39 @@ def test_text_input_txt_keeps_layout(tmp_path: Path) -> None:
     assert len(out.strip().split("\n")) == 4
 
 
+def test_text_input_txt_keeps_dividers_and_blank_runs(tmp_path: Path) -> None:
+    translation = FakeTranslationProvider(["en-US", "vi-VN"])
+    out = _output(
+        tmp_path,
+        "Scene one.\n\n\n\n***\nScene two.\n----\nEnd.",
+        document_format=DocumentFormat.TXT,
+        translation=translation,
+    )
+    lines = out.rstrip("\n").split("\n")
+    assert lines[1:5] == ["", "", "", "***"]
+    assert lines[6] == "----"
+    assert len(lines) == 8
+    sent = "\n".join(text for text, _, _ in translation.calls)
+    assert "***" not in sent and "----" not in sent
+
+
+def test_text_input_long_line_is_split_under_max_chars(tmp_path: Path) -> None:
+    translation = FakeTranslationProvider(["en-US", "vi-VN"])
+    line = "First sentence here. Second one here! Third, with a clause, is long."
+    out = _output(
+        tmp_path,
+        f"Intro.\n\n{line}",
+        document_format=DocumentFormat.TXT,
+        translation=translation,
+        max_chars=25,
+    )
+    lines = out.rstrip("\n").split("\n")
+    assert len(lines) == 3 and lines[1] == ""
+    assert "Second one here!" in lines[2] and "is long." in lines[2]
+    assert translation.calls
+    assert all(len(text) <= 25 for text, _, _ in translation.calls)
+
+
 def test_text_input_exports_srt_vtt_and_ass(tmp_path: Path) -> None:
     text = "Hello.\nWorld."
     srt = _output(tmp_path / "srt", text, document_format=DocumentFormat.SRT)
@@ -327,6 +362,55 @@ def test_run_budget_yields_and_resume_skips_finished_units(
     assert tts.calls == []
     assert finished_text.isdisjoint({call[0] for call in translation.calls})
     assert not (workspace / "chapters.json").exists()
+
+
+class _SlowSiblingTranslator(MergingLinesTranslator):
+    """Batches fall back per line. ``Alpha`` lines spend the budget; ``Slow`` lines lag."""
+
+    def __init__(self, clock: _Clock, languages: list[str]) -> None:
+        super().__init__(languages)
+        self._clock = clock
+        self.finished: list[str] = []
+
+    async def translate(self, text: str, source_language: str, target_language: str) -> str:
+        await asyncio.sleep(0)
+        if "\n" not in text:
+            if text.startswith("Alpha"):
+                self._clock.now += 1
+            else:
+                for _ in range(20):
+                    await asyncio.sleep(0)
+        result = await super().translate(text, source_language, target_language)
+        self.finished.append(text)
+        return result
+
+
+def test_budget_pause_in_one_batch_lets_sibling_batch_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr("app.application.pipeline.orchestrator.time.monotonic", clock)
+    job = _make_job(id="job-sibling", document_format=DocumentFormat.TXT)
+    translation = _SlowSiblingTranslator(clock, ["en-US", "vi-VN"])
+    orchestrator, workspace, _, store = _build(
+        tmp_path, job, translation=translation, max_chars=21, translation_concurrency=2
+    )
+    source = "Alpha one.\nAlpha two.\nSlow one.\nSlow two."
+    first = _run(orchestrator, job, workspace, source, deadline=0.5)
+
+    assert first.continue_requested is True
+    assert first.status is JobStatus.TRANSLATING
+    # The in-flight sibling call was not cancelled, and its line is checkpointed.
+    assert "Slow one." in translation.finished
+    assert (workspace / "chunks" / "chunk-002.s000.translated.txt").exists()
+    assert store.jobs[job.id].continue_requested is True
+
+    clock.now = 0
+    translation.calls.clear()
+    second = _run(orchestrator, first, workspace, source, deadline=1000)
+    assert second.status is JobStatus.COMPLETED
+    resent = {text for text, _, _ in translation.calls if "\n" not in text}
+    assert resent == {"Alpha two.", "Slow two."}
 
 
 def test_unknown_mode_still_fails(tmp_path: Path) -> None:

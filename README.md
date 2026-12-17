@@ -331,7 +331,7 @@ Creates an asynchronous generation job. Accepts JSON (`CreateJobJsonBody`) or mu
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `text` / `file` | string / file | *Required* | Exactly one of plain text or an uploaded `.txt`, `.srt`, `.vtt`, or `.ass` file. |
+| `text` / `file` | string / file | *Required* | Exactly one of plain text or an uploaded `.txt`, `.srt`, `.vtt`, or `.ass` file. ASS (by extension or content) is only accepted with `mode=subtitle`. |
 | `mode` | string | `"translate"` | `"translate"` (translate then narrate), `"narrate"` (direct narration, zero model cost), or `"subtitle"` (translate subtitles or text and download the file; no audio). |
 | `document_format` | string | `"txt"` | Subtitle mode only. `"txt"`, `"srt"`, `"vtt"`, or `"ass"`. Ignored when the content is itself SRT, WebVTT, or ASS: the output keeps that format. |
 | `source_language` | string | `"auto"` | BCP-47 language tag or `"auto"` (auto-detected via language detector). |
@@ -379,7 +379,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/jobs \
   -F "file=@video01.srt"
 ```
 
-A `.srt`, `.vtt`, or `.ass` file (or pasted subtitle text) keeps its cue count and timecodes. Plain text or a `.txt` file uses `document_format` (default `txt`). When that format is timed, cues are placed back-to-back from `00:00:00` at about 1–7 seconds each.
+A `.srt`, `.vtt`, or `.ass` file (or pasted subtitle text) keeps its cue count and timecodes. Plain text or a `.txt` file uses `document_format` (default `txt`). When that format is timed, cues are placed back-to-back from `00:00:00` at about 1–7 seconds each. In plain text, blank lines and divider lines such as `***` or `----` are kept as they are and are not translated. A line longer than the chunk size is translated sentence by sentence and rejoined on the same line.
 
 *Note:* Narrating chaptered text inserts `NARRATE_CHAPTER_PAUSE_MS` (default 1500 ms, `0` disables) of silence between chapters in the merged audio.
 

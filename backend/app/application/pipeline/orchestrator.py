@@ -38,14 +38,17 @@ from app.application.pipeline.narrate_plan import (
     save_narrate_plan,
 )
 from app.application.pipeline.normalize import normalize_chunk
-from app.application.pipeline.parse import is_srt_document, parse_source, prepare_narration_text
+from app.application.pipeline.parse import is_srt_document, parse_source
 from app.application.pipeline.parse_srt import parse_srt_cues, serialize_srt_cues
 from app.application.pipeline.retry import with_chunk_retry
 from app.application.pipeline.speech_normalization import normalization_problem
 from app.application.pipeline.subtitle_batch import (
+    TextLine,
     estimate_duration_ms,
     join_batch,
     pack_batches,
+    plan_text_units,
+    render_text_layout,
     split_batch,
 )
 from app.application.pipeline.subtitle_formats import (
@@ -136,6 +139,15 @@ class _BudgetYield(Exception):
     def __init__(self, job: Job) -> None:
         self.job = job
         super().__init__(job.id)
+
+
+class _BatchPaused(Exception):
+    """A batch stopped between per-line calls at the run budget.
+
+    Raised inside one chunk only. The chunk queue turns it into a ``_BudgetYield``
+    with the current job once every in-flight call has finished, so no sibling
+    batch is cancelled and its paid output is checkpointed.
+    """
 
 
 class PipelineOrchestrator:
@@ -431,22 +443,13 @@ class PipelineOrchestrator:
         if doc is not None and job.document_format is not doc.format:
             job = replace(job, document_format=doc.format)
         groups: list[list[int]] = []
-        layout: list[int | None] | None = None
+        layout: list[TextLine] | None = None
         if doc is not None:
             groups = group_sentences(doc.cues)
             units = [" ".join(doc.cues[index].text for index in group) for group in groups]
             line_total = sum(1 for cue in doc.cues if cue.translatable)
         else:
-            prepared = prepare_narration_text(text)
-            units = []
-            layout = []
-            for line in prepared.split("\n") if prepared else []:
-                collapsed = " ".join(line.split())
-                if collapsed:
-                    layout.append(len(units))
-                    units.append(collapsed)
-                else:
-                    layout.append(None)
+            units, layout = plan_text_units(text, self._max_chars)
             line_total = len(units)
             if not units:
                 raise DomainError(ErrorType.INVALID_INPUT, "text is required")
@@ -721,8 +724,10 @@ class PipelineOrchestrator:
             job = replace(job, chunk_current=completed_count)
             await self._jobs.save(job)
 
+        paused = False
+
         async def _process_chunk(chunk: Chunk) -> None:
-            nonlocal job, completed_count
+            nonlocal job, completed_count, paused
             try:
                 path = workspace / "chunks" / f"{chunk.id}.translated.txt"
                 if not checkpoints.is_complete(chunk.id, STAGE_TRANSLATED):
@@ -758,14 +763,19 @@ class PipelineOrchestrator:
                                 provider=self._translation,
                             )
 
-                        translated = await with_chunk_retry(
-                            _translate,
-                            policy=self._retry_policy,
-                            sleep=self._sleep,
-                            job_id=job.id,
-                            chunk_id=chunk.id,
-                            stage=STAGE_TRANSLATED,
-                        )
+                        try:
+                            translated = await with_chunk_retry(
+                                _translate,
+                                policy=self._retry_policy,
+                                sleep=self._sleep,
+                                job_id=job.id,
+                                chunk_id=chunk.id,
+                                stage=STAGE_TRANSLATED,
+                            )
+                        except _BatchPaused:
+                            # Finished lines are checkpointed; the chunk resumes next run.
+                            paused = True
+                            return
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text(translated, encoding="utf-8")
                         async with lock:
@@ -819,7 +829,7 @@ class PipelineOrchestrator:
             _process_chunk,
             worker_count=min(effective_concurrency, queue.qsize()),
         )
-        if self._budget_exhausted() and not queue.empty():
+        if paused or (self._budget_exhausted() and not queue.empty()):
             raise _BudgetYield(job)
         return job
 
@@ -866,7 +876,7 @@ class PipelineOrchestrator:
 
         for index in missing:
             if self._budget_exhausted() and any(value is not None for value in sentences):
-                raise _BudgetYield(job)
+                raise _BatchPaused(chunk.id)
             line = source_lines[index]
             sentence_id = _sentence_id(chunk.id, index)
             path = workspace / "chunks" / f"{sentence_id}.translated.txt"
@@ -1717,21 +1727,14 @@ def _compose_subtitle_text(
     job: Job,
     doc: SubtitleDocument | None,
     groups: list[list[int]],
-    layout: list[int | None] | None,
+    layout: list[TextLine] | None,
     translated_units: list[str],
 ) -> str:
     if doc is not None:
         return render_document(doc, assign_cue_texts(doc.cues, groups, translated_units))
     fmt = job.document_format
     if fmt is None or fmt is DocumentFormat.TXT:
-        lines: list[str] = []
-        for item in layout or []:
-            if item is None:
-                lines.append("")
-            else:
-                lines.append(translated_units[item] or "")
-        body = "\n".join(lines)
-        return body + "\n" if body else ""
+        return render_text_layout(layout or [], translated_units)
     cues: list[tuple[int, int, str]] = []
     cursor = 0
     for line in translated_units:

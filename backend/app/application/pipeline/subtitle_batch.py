@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from app.application.pipeline.parse import is_divider_line, prepare_document_text
+from app.domain.chunking import atomic_units
+
+# One output line of a plain-text document: the unit indices whose translations
+# make up the line, or literal text kept as-is (a blank line or a divider).
+TextLine = tuple[int, ...] | str
+
 BATCH_SEPARATOR = "\n"
 _MIN_DURATION_MS = 1000
 _MAX_DURATION_MS = 7000
@@ -43,6 +50,46 @@ def pack_batches(units: Sequence[str], max_chars: int) -> list[list[int]]:
     if current:
         batches.append(current)
     return batches
+
+
+def plan_text_units(text: str, max_chars: int) -> tuple[list[str], list[TextLine]]:
+    """Split a plain-text document into translation units and its line layout.
+
+    Blank lines and divider lines (``***``, ``----``) are kept verbatim and never
+    sent to the provider. Each other line is collapsed onto one line. A line longer
+    than ``max_chars`` is split into sentences (then at clause or word breaks), so
+    no batch outgrows the provider limit; its translations are rejoined with a space.
+    """
+    limit = max(1, max_chars)
+    lines = [line.rstrip() for line in prepare_document_text(text).split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    units: list[str] = []
+    layout: list[TextLine] = []
+    for line in lines:
+        collapsed = " ".join(line.split())
+        if not collapsed:
+            layout.append("")
+        elif is_divider_line(line):
+            layout.append(line)
+        else:
+            pieces = [piece.strip() for piece in atomic_units(collapsed, limit)]
+            pieces = [piece for piece in pieces if piece]
+            layout.append(tuple(range(len(units), len(units) + len(pieces))))
+            units.extend(pieces)
+    return units, layout
+
+
+def render_text_layout(layout: Sequence[TextLine], translated: Sequence[str]) -> str:
+    """Rebuild a plain-text document from :func:`plan_text_units` output."""
+    lines = [
+        item if isinstance(item, str) else " ".join(translated[index] for index in item)
+        for item in layout
+    ]
+    body = "\n".join(lines)
+    return body + "\n" if body else ""
 
 
 def estimate_duration_ms(text: str) -> int:

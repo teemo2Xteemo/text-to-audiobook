@@ -196,3 +196,29 @@ def test_chapters_for_subtitle_job_are_empty(
     assert status["chapters_total"] == 0
     assert status["chapters_url"] is None
     assert store.jobs[job_id].mode is JobMode.SUBTITLE
+
+
+@pytest.mark.parametrize("mode", ["translate", "narrate"])
+def test_ass_upload_rejected_outside_subtitle_mode(client: TestClient, mode: str) -> None:
+    response = client.post(
+        "/api/jobs",
+        data={"mode": mode, "source_language": "en-US", "target_language": "en-US"},
+        files={"file": ("ep01.ass", ASS_TEXT, "text/x-ssa")},
+    )
+    assert response.status_code == 400
+    assert response.json()["error_type"] == ErrorType.INVALID_INPUT.value
+
+
+@pytest.mark.parametrize("mode", ["translate", "narrate"])
+def test_pasted_ass_rejected_outside_subtitle_mode(client: TestClient, mode: str) -> None:
+    response = client.post(
+        "/api/jobs",
+        json={
+            "text": ASS_TEXT,
+            "mode": mode,
+            "source_language": "en-US",
+            "target_language": "en-US",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error_type"] == ErrorType.INVALID_INPUT.value
