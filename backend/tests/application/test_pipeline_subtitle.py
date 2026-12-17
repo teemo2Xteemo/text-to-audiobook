@@ -284,6 +284,23 @@ def test_text_input_txt_keeps_dividers_and_blank_runs(tmp_path: Path) -> None:
     assert "***" not in sent and "----" not in sent
 
 
+def test_text_input_long_line_is_split_under_max_chars(tmp_path: Path) -> None:
+    translation = FakeTranslationProvider(["en-US", "vi-VN"])
+    line = "First sentence here. Second one here! Third, with a clause, is long."
+    out = _output(
+        tmp_path,
+        f"Intro.\n\n{line}",
+        document_format=DocumentFormat.TXT,
+        translation=translation,
+        max_chars=25,
+    )
+    lines = out.rstrip("\n").split("\n")
+    assert len(lines) == 3 and lines[1] == ""
+    assert "Second one here!" in lines[2] and "is long." in lines[2]
+    assert translation.calls
+    assert all(len(text) <= 25 for text, _, _ in translation.calls)
+
+
 def test_text_input_exports_srt_vtt_and_ass(tmp_path: Path) -> None:
     text = "Hello.\nWorld."
     srt = _output(tmp_path / "srt", text, document_format=DocumentFormat.SRT)

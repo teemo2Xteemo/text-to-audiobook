@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from app.application.pipeline.parse import is_divider_line, prepare_document_text
+from app.domain.chunking import atomic_units
 
 # One output line of a plain-text document: the unit indices whose translations
 # make up the line, or literal text kept as-is (a blank line or a divider).
@@ -51,12 +52,15 @@ def pack_batches(units: Sequence[str], max_chars: int) -> list[list[int]]:
     return batches
 
 
-def plan_text_units(text: str) -> tuple[list[str], list[TextLine]]:
+def plan_text_units(text: str, max_chars: int) -> tuple[list[str], list[TextLine]]:
     """Split a plain-text document into translation units and its line layout.
 
     Blank lines and divider lines (``***``, ``----``) are kept verbatim and never
-    sent to the provider. Each other line is collapsed onto one line.
+    sent to the provider. Each other line is collapsed onto one line. A line longer
+    than ``max_chars`` is split into sentences (then at clause or word breaks), so
+    no batch outgrows the provider limit; its translations are rejoined with a space.
     """
+    limit = max(1, max_chars)
     lines = [line.rstrip() for line in prepare_document_text(text).split("\n")]
     while lines and not lines[0].strip():
         lines.pop(0)
@@ -71,8 +75,10 @@ def plan_text_units(text: str) -> tuple[list[str], list[TextLine]]:
         elif is_divider_line(line):
             layout.append(line)
         else:
-            layout.append((len(units),))
-            units.append(collapsed)
+            pieces = [piece.strip() for piece in atomic_units(collapsed, limit)]
+            pieces = [piece for piece in pieces if piece]
+            layout.append(tuple(range(len(units), len(units) + len(pieces))))
+            units.extend(pieces)
     return units, layout
 
 

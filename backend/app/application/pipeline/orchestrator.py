@@ -440,7 +440,7 @@ class PipelineOrchestrator:
             units = [" ".join(doc.cues[index].text for index in group) for group in groups]
             line_total = sum(1 for cue in doc.cues if cue.translatable)
         else:
-            units, layout = plan_text_units(text)
+            units, layout = plan_text_units(text, self._max_chars)
             line_total = len(units)
             if not units:
                 raise DomainError(ErrorType.INVALID_INPUT, "text is required")
