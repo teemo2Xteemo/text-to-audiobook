@@ -449,3 +449,48 @@ def test_resume_keeps_saved_batches_when_chunk_size_changes(tmp_path: Path) -> N
     assert [cue.text for cue in rendered.cues] == [
         f"[vi-VN] Sentence {index} stays." for index in range(1, 7)
     ]
+
+
+class _ParagraphTranslator:
+    """Answers every request with the translation split into two paragraphs."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def supported_languages(self) -> list[str]:
+        return ["en-US", "vi-VN"]
+
+    async def translate(self, text: str, source_language: str, target_language: str) -> str:
+        self.calls.append(text)
+        return "Đoạn một.\n\nĐoạn hai."
+
+
+def test_single_paragraph_split_into_paragraphs_completes_in_one_call(tmp_path: Path) -> None:
+    translation = _ParagraphTranslator()
+    job = _make_job(id="job-paragraph", document_format=DocumentFormat.TXT)
+    orchestrator, workspace, _, _ = _build(tmp_path, job, translation=translation)  # type: ignore[arg-type]
+    result = _run(orchestrator, job, workspace, "One long paragraph. With two sentences.")
+    assert result.status is JobStatus.COMPLETED
+    assert len(translation.calls) == 1
+    assert (workspace / "output.txt").read_text(encoding="utf-8") == "Đoạn một. Đoạn hai.\n"
+
+
+def test_retry_recovers_a_checkpointed_chunk_that_cannot_be_split(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    source = "Line one.\nLine two."
+    job = _make_job(id="job-broken", document_format=DocumentFormat.TXT)
+    translation = FakeTranslationProvider(["en-US", "vi-VN"])
+    orchestrator, workspace, _, _ = _build(tmp_path, job, translation=translation)
+    first = _run(orchestrator, job, workspace, source)
+    assert first.status is JobStatus.COMPLETED
+    # An older run left a merged answer behind its completed checkpoint.
+    (workspace / "chunks" / "chunk-001.translated.txt").write_text(
+        "merged one line", encoding="utf-8"
+    )
+    (workspace / "output.txt").unlink()
+    again = _run(orchestrator, replace(first, status=JobStatus.TRANSLATING), workspace, source)
+    assert again.status is JobStatus.COMPLETED
+    lines = (workspace / "output.txt").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert "merged one line" not in lines

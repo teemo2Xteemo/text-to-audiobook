@@ -480,6 +480,14 @@ class PipelineOrchestrator:
                 job = await self._translate_chunks(
                     job, chunks, workspace, checkpoints, batched=True
                 )
+                broken = _unsplittable_chunks(chunks, batches, workspace)
+                if broken:
+                    # A checkpointed chunk that cannot be split (an older run, a
+                    # bad file) is translated again once instead of failing forever.
+                    _forget_subtitle_chunks(broken, workspace, checkpoints)
+                    job = await self._translate_chunks(
+                        job, chunks, workspace, checkpoints, batched=True
+                    )
                 translated_units = _read_translated_units(chunks, batches, workspace)
             rendered = _compose_subtitle_text(job, doc, groups, layout, translated_units)
 
@@ -848,6 +856,10 @@ class PipelineOrchestrator:
                 target_language=job.target_language,
                 provider=self._translation,
             )
+            if len(source_lines) == 1:
+                # One unit cannot drift onto another: keep the answer on one line
+                # instead of paying for the same text again.
+                return _one_line(translated, source_lines[0])
             parts = split_batch(translated, len(source_lines))
             if parts is not None:
                 return join_batch(parts)
@@ -1668,6 +1680,37 @@ def _read_translated_units(
             raise DomainError(ErrorType.TRANSLATION_FAILED, "translated batch could not be split")
         units.extend(parts)
     return units
+
+
+def _unsplittable_chunks(
+    chunks: list[Chunk], batches: list[list[int]], workspace: Path
+) -> list[Chunk]:
+    """Chunks whose translated file is missing or does not split into its batch."""
+    broken: list[Chunk] = []
+    for chunk, batch in zip(chunks, batches, strict=True):
+        path = workspace / "chunks" / f"{chunk.id}.translated.txt"
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError:
+            broken.append(chunk)
+            continue
+        if split_batch(raw, len(batch)) is None:
+            broken.append(chunk)
+    return broken
+
+
+def _forget_subtitle_chunks(
+    chunks: list[Chunk], workspace: Path, checkpoints: CheckpointStore
+) -> None:
+    """Drop a chunk and its per-line fallback results so the next pass redoes them."""
+    stale: set[str] = set()
+    for chunk in chunks:
+        ids = [chunk.id]
+        ids.extend(_sentence_id(chunk.id, index) for index in range(len(chunk.text.split("\n"))))
+        stale.update(ids)
+        for item in ids:
+            (workspace / "chunks" / f"{item}.translated.txt").unlink(missing_ok=True)
+    checkpoints.drop(chunk_ids=stale)
 
 
 def _compose_subtitle_text(
