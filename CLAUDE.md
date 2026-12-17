@@ -8,7 +8,15 @@ Everything above (from `AGENTS.md`) applies. This section only adds what is spec
 
 - `.claude/rules/*.md` are **generated** from `.cursor/rules/*.mdc`. Never edit them by hand: change the `.mdc`, then run `make sync-claude-rules`. CI fails when they drift (`make check` too).
 - Rules with `alwaysApply: true` load every session. Scoped rules (backend, frontend, tests, DevOps) load when you work on matching files; read the matching `.cursor/rules/*.mdc` yourself if you plan a change before opening any file.
-- Cursor hooks (`.cursor/hooks/`) do **not** run in Claude Code. Their checks (ruff format, secret and unsafe-subprocess scan) are your job: run the commands below before you report a change as done.
+
+## Hooks
+
+`.claude/settings.json` runs thin adapters in `.claude/hooks/` that reuse the Cursor hook logic in `.cursor/hooks/` (one policy, two agents):
+
+- **PreToolUse(Bash)**: denies force-push and `rm -rf /`; asks on `ffmpeg` through `sh -c` / shell expansion and on echoing credential env vars.
+- **PostToolUse(Write/Edit)**: formats the file (ruff / prettier when installed), then scans it for secrets, `shell=True` / `os.system`, vendor imports in domain/application/API, and hard-coded voice IDs. Fix every finding it reports before moving on.
+
+Change a policy in `.cursor/hooks/` (`before_shell.classify`, `lib.scan_text`), not in the adapters. Hooks do not replace tests: still run the commands below.
 
 ## Commands (repo root)
 
