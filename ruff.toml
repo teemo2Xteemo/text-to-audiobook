@@ -1,0 +1,5 @@
+# Ruff config for Python outside backend/ (agent hooks, CI scripts).
+# backend/ keeps its own config in backend/pyproject.toml, which ruff finds first for
+# files under backend/. This file reuses it so every Python file in the repo gets the
+# same line length and rule set, including files the edit hooks format.
+extend = "backend/pyproject.toml"

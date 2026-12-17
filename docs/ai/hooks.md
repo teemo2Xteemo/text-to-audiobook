@@ -25,7 +25,7 @@ Do not add prompt-hooks for architecture taste. If a check needs judgment, put i
 
 - **Purpose:** Format Python with `ruff format` and frontend files with `prettier` **if those binaries exist**.
 - **Trigger:** Agent file edits.
-- **Command:** no-op when tools are missing (current repo has no formatter toolchain yet).
+- **Command:** no-op when tools are missing. `ruff` reads the closest config: `backend/pyproject.toml` under `backend/`, and the root `ruff.toml` (which extends it) everywhere else, so hook and CI scripts get the same line length (100) and rules. `make lint-tooling` checks them.
 - **Failure:** Fail-open; never install packages from the hook.
 
 ### postToolUse (Write / StrReplace / EditNotebook) → `post_tool_use.py`

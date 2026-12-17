@@ -46,7 +46,8 @@ ASK: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(r"""ffmpeg[^;\n]*[`$]"""),
-        "ffmpeg command appears to expand shell values. Confirm paths are job-scoped, not user-interpolated.",
+        "ffmpeg command appears to expand shell values. "
+        "Confirm paths are job-scoped, not user-interpolated.",
     ),
     (
         re.compile(r"""\becho\s+\$\{?(OPENAI|ELEVEN|AZURE|API|SECRET|TOKEN)""", re.I),
