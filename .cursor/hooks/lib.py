@@ -26,9 +26,12 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github_pat", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("generic_bearer", re.compile(r"\b(?:sk-live|sk-proj)-[A-Za-z0-9_-]{16,}\b")),
-    ("assigned_api_key", re.compile(
-        r"""(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token)\b["']?\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{20,}["']"""
-    )),
+    (
+        "assigned_api_key",
+        re.compile(
+            r"""(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token)\b["']?\s*[:=]\s*["'][A-Za-z0-9_\-./+=]{20,}["']"""
+        ),
+    ),
 )
 
 UNSAFE_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
@@ -57,9 +60,7 @@ UNSAFE_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
 VOICE_ID_RE = re.compile(
     r"""(?i)["'](?:[a-z]{2}-[A-Z]{2}-[\w]+Neural|p\d{3,}|eleven_[A-Za-z0-9_-]+)["']"""
 )
-PROVIDER_IF_RE = re.compile(
-    r"""if\s+(?:\w+\.)?provider\s*==\s*["'][^"']+["']"""
-)
+PROVIDER_IF_RE = re.compile(r"""if\s+(?:\w+\.)?provider\s*==\s*["'][^"']+["']""")
 VENDOR_IMPORT_RE = re.compile(
     r"""^\s*(?:from|import)\s+(edge_tts|elevenlabs|azure\.cognitiveservices|google\.cloud\.texttospeech|transformers|piper|torch|lingua|ollama)\b""",
     re.MULTILINE,
@@ -132,7 +133,9 @@ def is_domainish_path(rel_path: str) -> bool:
 
 def looks_placeholder_secret(value: str) -> bool:
     lower = value.lower()
-    return any(tok in lower for tok in ("changeme", "your_", "example", "placeholder", "xxx", "todo"))
+    return any(
+        tok in lower for tok in ("changeme", "your_", "example", "placeholder", "xxx", "todo")
+    )
 
 
 def scan_secrets(text: str) -> list[Finding]:
@@ -176,7 +179,8 @@ def scan_architecture(rel_path: str, text: str) -> list[Finding]:
             Finding(
                 "error",
                 "vendor_import_in_domain",
-                "Domain/application/API must not import vendor TTS/translation SDKs. Use ports + adapters.",
+                "Domain/application/API must not import vendor TTS/translation SDKs. "
+                "Use ports + adapters.",
             )
         )
     if domainish and PROVIDER_IF_RE.search(text):
@@ -193,7 +197,8 @@ def scan_architecture(rel_path: str, text: str) -> list[Finding]:
             Finding(
                 "error",
                 "hardcoded_voice_id",
-                "Provider voice IDs belong in provider/config boundaries or capability APIs, not domain/application/API/UI constants.",
+                "Provider voice IDs belong in provider/config boundaries or capability APIs, "
+                "not domain/application/API/UI constants.",
             )
         )
     return findings

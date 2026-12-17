@@ -6,11 +6,12 @@ PYTHON ?= $(if $(wildcard $(VENV)/bin/python),$(VENV)/bin/python,python3)
 PYTEST ?= $(if $(wildcard $(VENV)/bin/pytest),$(VENV)/bin/pytest,pytest)
 RUFF ?= $(if $(wildcard $(VENV)/bin/ruff),$(VENV)/bin/ruff,ruff)
 RUFF_CACHE_DIR ?= /tmp/.ruff_cache
+TOOLING_PY := .cursor/hooks .claude/hooks .github/scripts
 NPM ?= npm
 DOCKER_COMPOSE ?= docker compose
 
 .PHONY: help setup up up-build down restart logs build dev-hybrid dev-hybrid-build \
-	test-backend test-frontend test lint-backend format-backend typecheck-frontend lint check clean \
+	test-backend test-frontend test lint-backend lint-tooling format-backend typecheck-frontend lint check clean \
 	chapters-eval sync-claude-rules
 
 help: ## Hiển thị hướng dẫn và danh sách các lệnh
@@ -74,13 +75,17 @@ lint-backend: ## Kiểm tra linter và định dạng mã nguồn backend với 
 	$(RUFF) check backend --cache-dir $(RUFF_CACHE_DIR)
 	$(RUFF) format --check backend --cache-dir $(RUFF_CACHE_DIR)
 
+lint-tooling: ## Kiểm tra ruff cho Python ngoài backend (hooks, CI scripts), dùng ruff.toml ở root
+	$(RUFF) check $(TOOLING_PY) --cache-dir $(RUFF_CACHE_DIR)
+	$(RUFF) format --check $(TOOLING_PY) --cache-dir $(RUFF_CACHE_DIR)
+
 format-backend: ## Tự động format mã nguồn backend với ruff
 	$(RUFF) format backend --cache-dir $(RUFF_CACHE_DIR)
 
 typecheck-frontend: ## Kiểm tra kiểu TypeScript trong frontend
 	cd frontend && $(NPM) run typecheck
 
-lint: lint-backend typecheck-frontend ## Kiểm tra toàn bộ mã nguồn (backend lint + frontend typecheck)
+lint: lint-backend lint-tooling typecheck-frontend ## Kiểm tra toàn bộ mã nguồn (backend + tooling lint, frontend typecheck)
 
 check: lint test ## Kiểm tra toàn diện trước khi commit (lint, test, hooks, scan)
 	python3 .cursor/hooks/selftest.py
