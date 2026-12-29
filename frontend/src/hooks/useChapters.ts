@@ -4,6 +4,7 @@ import { getChapters, retryChapter, retryJob, toApiError } from "../api/client";
 import type { ChapterListItem, JobStatusResponse } from "../api/types";
 import { CHAPTER_POLL_INTERVAL_MS } from "../lib/constants";
 import { isTerminalStatus } from "../lib/jobUi";
+import { isTransientError, retryDelayMs } from "../lib/retry";
 
 export const PAGE_SIZE = 100;
 
@@ -15,8 +16,8 @@ export type ChapterFilter = "all" | "ready" | "failed";
  */
 export function useChapters(job: JobStatusResponse, onChaptersChanged: () => void) {
   const total = job.chapters_total ?? 0;
-  const ready = job.chapters_ready ?? 0;
-  const failed = job.chapters_failed ?? 0;
+  const jobReady = job.chapters_ready ?? 0;
+  const jobFailed = job.chapters_failed ?? 0;
   const enabled = total > 1 && Boolean(job.chapters_url);
 
   const [items, setItems] = useState<ChapterListItem[]>([]);
@@ -27,6 +28,10 @@ export function useChapters(job: JobStatusResponse, onChaptersChanged: () => voi
   const [appliedQuery, setAppliedQuery] = useState("");
   const [matched, setMatched] = useState(total);
   const [loaded, setLoaded] = useState(false);
+  // The list is newer than the job while single chapters are made again.
+  const [ready, setReady] = useState(jobReady);
+  const [failed, setFailed] = useState(jobFailed);
+  const [failures, setFailures] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(0);
@@ -51,6 +56,22 @@ export function useChapters(job: JobStatusResponse, onChaptersChanged: () => voi
   const wantsOverview = total <= PAGE_SIZE;
 
   useEffect(() => {
+    setReady(jobReady);
+    setFailed(jobFailed);
+  }, [jobReady, jobFailed, job.status]);
+
+  useEffect(() => {
+    if (failures === 0) {
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setReload((current) => current + 1),
+      retryDelayMs(failures),
+    );
+    return () => window.clearTimeout(timer);
+  }, [failures]);
+
+  useEffect(() => {
     if (!enabled) {
       return;
     }
@@ -73,12 +94,19 @@ export function useChapters(job: JobStatusResponse, onChaptersChanged: () => voi
         setMatched(response.matched);
         setRegenerating(response.regenerating ?? 0);
         setOverview(wantsOverview ? everything.items : []);
+        setReady(response.ready);
+        setFailed(response.failed);
         setLoaded(true);
         setError(null);
+        setFailures(0);
       })
-      .catch(() => {
-        if (!cancelled) {
-          setError("Could not load the chapters.");
+      .catch((cause: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        setError("Could not load the chapters.");
+        if (isTransientError(cause)) {
+          setFailures((count) => count + 1);
         }
       });
     return () => {
@@ -89,8 +117,8 @@ export function useChapters(job: JobStatusResponse, onChaptersChanged: () => voi
     job.status,
     enabled,
     total,
-    ready,
-    failed,
+    jobReady,
+    jobFailed,
     page,
     filter,
     appliedQuery,

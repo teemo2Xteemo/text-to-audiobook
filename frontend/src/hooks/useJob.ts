@@ -48,6 +48,7 @@ export function useJob(): JobView & {
   const [activeId, setActiveId] = useState<string | null>(null);
   // Answers that arrive after the user moved to another job are dropped.
   const activeRef = useRef<string | null>(null);
+  const creating = useRef(false);
 
   const activate = useCallback((jobId: string | null) => {
     activeRef.current = jobId;
@@ -150,6 +151,10 @@ export function useJob(): JobView & {
   );
 
   const close = useCallback(() => {
+    if (creating.current) {
+      // A request that is on its way still makes a job. Leaving would allow a second one.
+      return;
+    }
     activate(null);
     setView({ status: "idle" });
   }, [activate]);
@@ -163,6 +168,10 @@ export function useJob(): JobView & {
 
   const submit = useCallback(
     async (input: CreateJobInput) => {
+      if (creating.current) {
+        return null;
+      }
+      creating.current = true;
       activate(null);
       setView({ status: "loading" });
       try {
@@ -178,6 +187,8 @@ export function useJob(): JobView & {
       } catch (error) {
         setView({ status: "error", error: toApiError(error) });
         return null;
+      } finally {
+        creating.current = false;
       }
     },
     [activate, follow],

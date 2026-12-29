@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JOB_ID, jsonResponse, queuedJob } from "../test/fixtures";
-import type { JobStatusResponse } from "../api/types";
+import { ApiError, type JobStatusResponse } from "../api/types";
 import { JobScreen } from "./JobScreen";
 
 function Screen({
@@ -22,6 +22,8 @@ function Screen({
       reconnecting={false}
       continuing={false}
       continueError={null}
+      pollError={null}
+      onReopen={() => undefined}
       onContinueWithEdge={() => undefined}
       onRefresh={onChaptersChanged}
       {...rest}
@@ -87,7 +89,8 @@ describe("JobScreen", () => {
 
   it("lists ready chapters, labels a partial zip, and refetches only when counts change", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(chapters)));
+    let ready = 412;
+    const fetchMock = vi.fn(async () => jsonResponse({ ...chapters, ready }));
     vi.stubGlobal("fetch", fetchMock);
     const job = queuedJob({
       status: "generating_audio",
@@ -117,6 +120,7 @@ describe("JobScreen", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
+    ready = 413;
     view.rerender(<Screen job={{ ...job, chapters_ready: 413 }} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(screen.getByLabelText("Ready 413")).toBeInTheDocument();
@@ -210,16 +214,16 @@ describe("JobScreen", () => {
       const posts = stubChapters([page(failedItem)]);
       const view = render(<Screen job={{ ...failedJob(), status: "generating_audio" }} />);
       await screen.findByText("Chương 1 Thiếu niên");
-      expect(screen.queryByRole("button", { name: /^Make chapter/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Make again/ })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
 
       view.rerender(<Screen job={failedJob()} />);
-      await user.click(screen.getByRole("button", { name: "Make chapter 1 again" }));
+      await user.click(screen.getByRole("button", { name: "Make again: chapter 1" }));
       await user.click(screen.getByRole("button", { name: "Keep this one" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(posts).toEqual([]);
 
-      await user.click(screen.getByRole("button", { name: "Make chapter 1 again" }));
+      await user.click(screen.getByRole("button", { name: "Make again: chapter 1" }));
       await user.click(screen.getByRole("button", { name: "Make again" }));
       expect(posts[0]).toEqual({
         url: `/api/jobs/${JOB_ID}/chapters/1/retry`,
@@ -348,6 +352,111 @@ describe("JobScreen", () => {
         "The browser could not play this audio file.",
       );
     });
+  });
+
+  describe("on a finished book", () => {
+    const item = (ordinal: number, status: string) => ({
+      ...chapters.items[0],
+      ordinal,
+      title: `Part ${ordinal}`,
+      status,
+      size_bytes: 2048,
+      download_url: status === "ready" ? `/c/${ordinal}` : null,
+    });
+    const broken = queuedJob({
+      status: "failed",
+      chapters_total: 3,
+      chapters_ready: 1,
+      chapters_failed: 2,
+      chapters_url: "/chapters",
+    });
+
+    it("shows a retried chapter in the whole list with the new counts", async () => {
+      const user = userEvent.setup();
+      let retried = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (init?.method === "POST") {
+            retried = true;
+            return jsonResponse({ job_id: JOB_ID, status: "queued" }, 202);
+          }
+          const all = [item(1, "ready"), item(2, retried ? "generating" : "failed"), item(3, "failed")];
+          const status = new URL(url, "http://x").searchParams.get("status");
+          const items = all.filter((entry) => !status || entry.status === status);
+          return jsonResponse({
+            ...chapters,
+            total: 3,
+            ready: 1,
+            failed: retried ? 1 : 2,
+            matched: items.length,
+            regenerating: retried ? 1 : 0,
+            items,
+          });
+        }),
+      );
+      render(<Screen job={broken} />);
+      await user.click(await screen.findByLabelText("Failed 2"));
+      await waitFor(() => expect(screen.queryByText("Part 1")).toBeNull());
+      await user.click(screen.getByRole("button", { name: "Retry chapter 2" }));
+      expect(await screen.findByText("Making again")).toBeInTheDocument();
+      expect(screen.getByLabelText("Failed 1")).toBeInTheDocument();
+      expect(screen.getByLabelText("All 3")).toBeChecked();
+      expect(document.activeElement).toHaveTextContent("Part 2");
+    });
+
+    it("asks for the chapters again when the server was away", async () => {
+      let calls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          calls += 1;
+          if (calls === 1) {
+            throw new TypeError("Failed to fetch");
+          }
+          return jsonResponse({ ...chapters, total: 3, matched: 3, items: [item(1, "ready")] });
+        }),
+      );
+      render(<Screen job={broken} />);
+      expect(await screen.findByText("Could not load the chapters.")).toBeInTheDocument();
+      expect(await screen.findByText("Part 1", undefined, { timeout: 4000 })).toBeInTheDocument();
+      expect(screen.queryByText("Could not load the chapters.")).toBeNull();
+    });
+
+    it("loads a file again after it could not be played, and plays the joined track", async () => {
+      const user = userEvent.setup();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          url.includes("m4b")
+            ? jsonResponse({ status: "none", progress: 0 })
+            : jsonResponse({ ...chapters, total: 3, matched: 3, items: [item(1, "ready")] }),
+        ),
+      );
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+      const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockReturnValue(undefined);
+      render(
+        <Screen job={{ ...broken, status: "completed", chapters_failed: 0, chapters_ready: 3, audio_url: "/audio" }} />,
+      );
+      await user.click(await screen.findByRole("button", { name: "Play Part 1" }));
+      fireEvent.error(screen.getByLabelText("Audiobook audio"));
+      await user.click(screen.getByRole("button", { name: "Play Part 1" }));
+      expect(load).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Play the long track" }));
+      expect(screen.getByLabelText("Audiobook audio")).toHaveAttribute("src", "/audio");
+    });
+  });
+
+  it("says when the server no longer has the job", () => {
+    render(
+      <Screen
+        job={queuedJob({ status: "translating" })}
+        pollError={new ApiError("INVALID_INPUT", "job not found", 404)}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("no longer on the server");
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
   describe("without chapters", () => {

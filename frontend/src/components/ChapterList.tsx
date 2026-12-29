@@ -43,6 +43,25 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
     }
   }, [items, scrollTo]);
 
+  // The button that was pressed is gone when its chapter is being made.
+  const [focusRow, setFocusRow] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusRow !== null && asking === null) {
+      document.getElementById(rowId(focusRow))?.focus();
+      setFocusRow(null);
+    }
+  }, [asking, focusRow]);
+
+  function retry(item: ChapterListItem, force: boolean) {
+    if (filter === "failed") {
+      // The chapter leaves this filter now. Show it where its progress can be seen.
+      chapters.showChapter(item.ordinal);
+      setScrollTo(item.ordinal);
+    }
+    setFocusRow(item.ordinal);
+    void chapters.retryOne(item, force);
+  }
+
   // A filter that lost its last chapter would leave an empty list behind.
   const { changeFilter } = chapters;
   useEffect(() => {
@@ -73,6 +92,7 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
       <li
         key={item.ordinal}
         id={rowId(item.ordinal)}
+        tabIndex={-1}
         className={`chapter chapter-${item.status}${current ? " chapter-current" : ""}`}
       >
         <span className="chapter-number">{item.ordinal}</span>
@@ -81,7 +101,7 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
           {item.duration_ms ? formatClock(item.duration_ms) : ""}
           {item.size_bytes ? <small>{formatBytes(item.size_bytes)}</small> : null}
         </span>
-        <span className="chapter-status">
+        <span className={otherEngine ? "chapter-status chapter-status-mixed" : "chapter-status"}>
           <span>
             {current ? (sounding ? "Playing" : "Paused") : statusText(item, ended)}
             {otherEngine ? `, voice by ${otherEngine}` : ""}
@@ -106,7 +126,7 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
               type="button"
               className="button button-small"
               aria-label={`${item.merge_failed ? "Retry joining" : "Retry"} chapter ${item.ordinal}`}
-              onClick={() => void chapters.retryOne(item, false)}
+              onClick={() => retry(item, false)}
             >
               <Icon name="redo" size={18} />
               Retry
@@ -140,7 +160,7 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
               <button
                 type="button"
                 className="icon-button"
-                aria-label={`Make chapter ${item.ordinal} again`}
+                aria-label={`Make again: chapter ${item.ordinal}`}
                 title="Make again"
                 onClick={() => setAsking(item)}
               >
@@ -229,7 +249,7 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
         <ol className="chapter-rows" aria-label="Chapter list">
           {items.map(row)}
         </ol>
-        {items.length === 0 ? (
+        {items.length === 0 && (chapters.loaded || !chapters.error) ? (
           <p className="empty">
             {chapters.loaded
               ? "No chapter matches. Try a number or another word."
@@ -245,7 +265,7 @@ export function ChapterList({ job, chapters, player }: ChapterListProps) {
           cancelLabel="Keep this one"
           onCancel={() => setAsking(null)}
           onConfirm={() => {
-            void chapters.retryOne(asking, true);
+            retry(asking, true);
             setAsking(null);
           }}
         >

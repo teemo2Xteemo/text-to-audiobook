@@ -22,6 +22,7 @@ The old page showed everything at once: the form, the progress, the chapters, an
 - **Theme.** The system setting counts until the user picks light or dark.
 - **Fonts** (Literata, Be Vietnam Pro, both OFL) are bundled. The page loads nothing from other hosts.
 - **Native controls.** Selects, radios, ranges, and dialogs are the browser's own, for keyboard and screen reader support.
+- **The story stays in the form** while another job is open, and after a job made from it fails. After a job that worked it is cleared; the settings stay.
 - **No cancel button**, because the API cannot cancel a job.
 
 ## Not included

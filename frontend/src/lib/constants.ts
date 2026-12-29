@@ -1,3 +1,6 @@
+/** What the server answers when it cannot tell the language of a story. */
+export const UNKNOWN_LANGUAGE = "unknown";
+
 export const AUTO_SOURCE_LANGUAGE = "auto";
 export const SPEED_MIN = 0.5;
 export const SPEED_MAX = 2.0;

@@ -18,6 +18,7 @@ import {
   SPEED_MAX,
   SPEED_MIN,
   TTS_ENGINE_STORAGE_KEY,
+  UNKNOWN_LANGUAGE,
 } from "../lib/constants";
 import { envDefaultSourceLanguage, envDefaultTargetLanguage } from "../lib/env";
 import {
@@ -41,6 +42,10 @@ import { VoicePicker } from "./VoicePicker";
 type JobFormProps = {
   capabilities: Capabilities;
   disabled: boolean;
+  /** Off screen while a job is open. What the user entered stays. */
+  hidden?: boolean;
+  /** Goes up when the story in the form is done with. */
+  storyRevision?: number;
   onSubmit: (input: CreateJobInput) => void;
   /** error_type of the last failed create request, if any. */
   createErrorType?: string | null;
@@ -111,13 +116,16 @@ const DOCUMENT_FORMATS: readonly DocumentFormat[] = ["txt", "srt", "vtt", "ass"]
 
 export function JobForm({
   capabilities,
-  disabled,
+  disabled: busy,
+  hidden = false,
+  storyRevision = 0,
   onSubmit,
   createErrorType,
   createErrorMessage,
   createStatus,
   children,
 }: JobFormProps) {
+  const disabled = busy || hidden;
   const [mode, setMode] = useState<JobMode>("translate");
 
   const narrateLanguages = useMemo(
@@ -162,6 +170,15 @@ export function JobForm({
   const [dragging, setDragging] = useState(false);
   const [confirmedLanguage, setConfirmedLanguage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (storyRevision > 0) {
+      setText("");
+      setFile(null);
+      setFileError(null);
+      setConfirmedLanguage(null);
+    }
+  }, [storyRevision]);
 
   function handleModeChange(nextMode: JobMode) {
     if (nextMode === mode) return;
@@ -235,9 +252,10 @@ export function JobForm({
       : null;
   const storyError = fileError ?? assError ?? pasteError;
 
+  const detected = analysis && analysis.language !== UNKNOWN_LANGUAGE ? analysis.language : "";
   /** The language of the story as far as it is known. Empty until Auto is resolved. */
   const storyLanguage =
-    sourceLanguage === AUTO_SOURCE_LANGUAGE ? (analysis?.language ?? "") : sourceLanguage;
+    sourceLanguage === AUTO_SOURCE_LANGUAGE ? detected : sourceLanguage;
   const voiceLanguage = mode === "narrate" ? storyLanguage : targetLanguage;
   const voices = useMemo(
     () => voicesForTarget(capabilities.voices, voiceLanguage, ttsEngine || undefined),
@@ -396,8 +414,8 @@ export function JobForm({
     {
       value: AUTO_SOURCE_LANGUAGE,
       label:
-        sourceLanguage === AUTO_SOURCE_LANGUAGE && analysis
-          ? `Auto (${languageDisplayName(analysis.language)})`
+        sourceLanguage === AUTO_SOURCE_LANGUAGE && detected
+          ? `Auto (${languageDisplayName(detected)})`
           : "Auto-detect",
     },
     ...(mode === "narrate" ? narrateLanguages : translateLanguages).map((code) => ({
@@ -405,6 +423,7 @@ export function JobForm({
       label: languageLabel(code),
     })),
   ];
+  const choosable = mode === "narrate" ? narrateLanguages : translateLanguages;
   const canSwap =
     sourceLanguage !== AUTO_SOURCE_LANGUAGE && translateLanguages.includes(sourceLanguage);
   const edgeAvailable =
@@ -431,12 +450,26 @@ export function JobForm({
     : null;
 
   return (
-    <form className="start" onSubmit={handleSubmit} aria-label="New audiobook">
+    <form
+      className="start"
+      onSubmit={handleSubmit}
+      onKeyDown={(event) => {
+        // Enter on an option must not start a job.
+        if (
+          event.key === "Enter" &&
+          event.target instanceof HTMLInputElement &&
+          ["radio", "checkbox", "range"].includes(event.target.type)
+        ) {
+          event.preventDefault();
+        }
+      }}
+      aria-label="New audiobook"
+    >
       <fieldset className="start-fields" disabled={disabled}>
         <section className="story" aria-label="Story">
-          {file ? (
-            <div className="story-file">
-              <h1>{file.name}</h1>
+          <div className="story-file">
+            <h1 tabIndex={-1}>{file ? file.name : "Start with a story"}</h1>
+            {file ? (
               <div className="story-actions">
                 <button
                   type="button"
@@ -451,54 +484,52 @@ export function JobForm({
                   Remove
                 </button>
               </div>
-            </div>
-          ) : (
-            <>
-              <h1>Start with a story</h1>
-              <div className="sheet paste">
-                <label htmlFor="story-text">Paste your text</label>
-                <textarea
-                  id="story-text"
-                  placeholder="Paste a chapter, a whole book, or subtitles"
-                  value={text}
-                  onChange={(event) => changeText(event.target.value)}
-                />
-                <div className="paste-foot">
-                  {text ? (
-                    <>
-                      {subtitleFormat === "srt" || subtitleFormat === "vtt" ? (
-                        <button
-                          type="button"
-                          className="button"
-                          title="The audio will not follow the subtitle times"
-                          onClick={() => setText(stripSrtToText(text))}
-                        >
-                          Remove subtitle times
-                        </button>
-                      ) : null}
-                      <button type="button" className="button" onClick={() => changeText("")}>
-                        Clear text
-                      </button>
-                    </>
-                  ) : (
-                    <>
+            ) : null}
+          </div>
+          {file ? null : (
+            <div className="sheet paste">
+              <label htmlFor="story-text">Paste your text</label>
+              <textarea
+                id="story-text"
+                placeholder="Paste a chapter, a whole book, or subtitles"
+                value={text}
+                onChange={(event) => changeText(event.target.value)}
+              />
+              <div className="paste-foot">
+                {text ? (
+                  <>
+                    {subtitleFormat === "srt" || subtitleFormat === "vtt" ? (
                       <button
                         type="button"
                         className="button"
-                        onClick={() => fileInputRef.current?.click()}
+                        title="The audio will not follow the subtitle times"
+                        onClick={() => setText(stripSrtToText(text))}
                       >
-                        <Icon name="up" size={18} />
-                        Choose a file
+                        Remove subtitle times
                       </button>
-                      <span className="hint">
-                        <span className="desktop-only">or drop it anywhere on this page. </span>
-                        TXT, SRT, VTT or ASS, up to {formatLimit(maxUploadBytes)}.
-                      </span>
-                    </>
-                  )}
-                </div>
+                    ) : null}
+                    <button type="button" className="button" onClick={() => changeText("")}>
+                      Clear text
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Icon name="up" size={18} />
+                      Choose a file
+                    </button>
+                    <span className="hint">
+                      <span className="desktop-only">or drop it anywhere on this page. </span>
+                      TXT, SRT, VTT or ASS, up to {formatLimit(maxUploadBytes)}.
+                    </span>
+                  </>
+                )}
               </div>
-            </>
+            </div>
           )}
           <input
             ref={fileInputRef}
@@ -520,6 +551,8 @@ export function JobForm({
               analyzing={analyzing}
               error={analysisError}
               characters={characters}
+              fileSize={file ? formatFileSize(file.size) : null}
+              languages={choosable}
               askLanguage={askLanguage}
               onConfirmLanguage={(language) => {
                 setSourceLanguage(language);
@@ -640,6 +673,7 @@ export function JobForm({
           ) : (
             <>
               <VoicePicker
+                silent={hidden}
                 key={ttsEngine}
                 voices={voices}
                 value={voiceId}
@@ -759,7 +793,7 @@ export function JobForm({
               </Note>
             ) : null}
             <button type="submit" className="button button-main button-create" disabled={!ready}>
-              {disabled ? "Creating…" : mode === "subtitle" ? "Translate text" : "Create audiobook"}
+              {busy ? "Creating…" : mode === "subtitle" ? "Translate text" : "Create audiobook"}
             </button>
             <p aria-live="polite" className="hint">
               {outcome()}

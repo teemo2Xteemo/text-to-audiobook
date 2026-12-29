@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { Capabilities, JobStatusResponse } from "../api/types";
+import type { ApiError, Capabilities, JobStatusResponse } from "../api/types";
 import { useChapters } from "../hooks/useChapters";
 import { usePlayer } from "../hooks/usePlayer";
 import { apiBaseUrl } from "../lib/env";
@@ -32,6 +32,9 @@ type JobScreenProps = {
   reconnecting: boolean;
   continuing: boolean;
   continueError: string | null;
+  /** Why the status of a running job cannot be read any more. */
+  pollError: ApiError | null;
+  onReopen: () => void;
   onContinueWithEdge: () => void;
   onRefresh: () => void;
 };
@@ -43,6 +46,8 @@ export function JobScreen({
   reconnecting,
   continuing,
   continueError,
+  pollError,
+  onReopen,
   onContinueWithEdge,
   onRefresh,
 }: JobScreenProps) {
@@ -144,6 +149,17 @@ export function JobScreen({
 
   const [saveOpen, setSaveOpen] = useState(false);
 
+  const wholePlaying = player.playing && player.track?.ordinal === null;
+
+  function playWhole(url: string) {
+    const src = playerSrc(apiBaseUrl(), url);
+    if (wholePlaying || player.track?.src === src) {
+      player.toggle();
+    } else {
+      player.start({ src, title: name, ordinal: null });
+    }
+  }
+
   function files() {
     if (job.mode === "subtitle") {
       return job.document_url ? (
@@ -162,7 +178,19 @@ export function JobScreen({
         ) : null}
         {audioUrl ? (
           <SaveRow title={hasChapters ? "One long track" : "Audiobook"} detail={format}>
-            <SaveLink href={audioUrl} label={`Save ${format}`} main={!hasChapters} />
+            <div className="save-row-actions">
+              {hasChapters ? (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={wholePlaying ? "Pause the long track" : "Play the long track"}
+                  onClick={() => playWhole(audioUrl)}
+                >
+                  <Icon name={wholePlaying ? "pause" : "play"} />
+                </button>
+              ) : null}
+              <SaveLink href={audioUrl} label={`Save ${format}`} main={!hasChapters} />
+            </div>
           </SaveRow>
         ) : null}
         {hasChapters && job.zip_url && ready > 0 ? (
@@ -226,7 +254,32 @@ export function JobScreen({
             </Note>
           ) : null}
 
-          {running ? (
+          {pollError ? (
+            <Note
+              tone="error"
+              title={
+                pollError.status === 404
+                  ? "This audiobook is no longer on the server"
+                  : friendlyError(pollError.error_type, pollError.message).summary
+              }
+              actions={
+                pollError.status === 404 ? null : (
+                  <button type="button" className="button" onClick={onReopen}>
+                    Try again
+                  </button>
+                )
+              }
+            >
+              <span>
+                {pollError.status === 404
+                  ? "Start a new one to make it again."
+                  : "What you see below may be out of date."}
+              </span>
+              <TechnicalDetails type={pollError.error_type} message={pollError.message} />
+            </Note>
+          ) : null}
+
+          {running && pollError?.status !== 404 ? (
             <>
               <div className="headline">
                 <strong>{progressCopy(job)}</strong>
@@ -275,17 +328,10 @@ export function JobScreen({
             <button
               type="button"
               className="button button-main button-start"
-              onClick={() => {
-                const src = playerSrc(apiBaseUrl(), audioUrl);
-                if (player.track?.src === src) {
-                  player.toggle();
-                } else {
-                  player.start({ src, title: name, ordinal: null });
-                }
-              }}
+              onClick={() => playWhole(audioUrl)}
             >
-              <Icon name={player.playing ? "pause" : "play"} />
-              {player.playing ? "Pause" : "Play audiobook"}
+              <Icon name={wholePlaying ? "pause" : "play"} />
+              {wholePlaying ? "Pause" : "Play audiobook"}
             </button>
           ) : null}
         </section>

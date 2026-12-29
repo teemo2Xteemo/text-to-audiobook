@@ -14,7 +14,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mockFetch(handler: (url: string, init?: RequestInit) => Response) {
+function mockFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     return handler(url, init);
@@ -112,6 +112,68 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: /harbour\.txt/ })).toBeInTheDocument();
     expect(screen.queryByText("lost.txt")).toBeNull();
     expect(sessionStorage.getItem(LAST_JOB_STORAGE_KEY)).toBeNull();
+  });
+
+  it("keeps an unsent story while another job is looked at, and focuses the start page", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      LIBRARY_STORAGE_KEY,
+      JSON.stringify([{ id: JOB_ID, name: "harbour.txt", createdAt: "2026-01-01T00:00:00Z" }]),
+    );
+    mockFetch((url) =>
+      jsonResponse(
+        url.endsWith("/api/capabilities") ? capabilitiesFixture : queuedJob({ status: "completed" }),
+      ),
+    );
+    render(<App />);
+    await user.type(await screen.findByLabelText("Paste your text"), "Once upon a time");
+    await user.click(await screen.findByRole("button", { name: /harbour/ }));
+    await screen.findByRole("heading", { name: "harbour.txt" });
+    await user.click(screen.getByRole("button", { name: "New audiobook" }));
+    expect(screen.getByLabelText("Paste your text")).toHaveValue("Once upon a time");
+    expect(screen.getByRole("heading", { name: "Start with a story" })).toHaveFocus();
+  });
+
+  it.each([
+    ["failed", "Once upon a time"],
+    ["completed", ""],
+  ] as const)("after a %s job the form holds %j", async (status, story) => {
+    const user = userEvent.setup();
+    mockFetch((url, init) => {
+      if (url.endsWith("/api/capabilities")) {
+        return jsonResponse(capabilitiesFixture);
+      }
+      return init?.method === "POST" && url.endsWith("/api/jobs")
+        ? jsonResponse({ job_id: JOB_ID, status: "queued" }, 202)
+        : jsonResponse(queuedJob({ status }));
+    });
+    render(<App />);
+    await user.type(await screen.findByLabelText("Paste your text"), "Once upon a time");
+    await user.click(screen.getByRole("button", { name: "Create audiobook" }));
+    await screen.findByText(status === "failed" ? /could not be finished/ : /audiobook is ready/);
+    await user.click(screen.getByRole("button", { name: "New audiobook" }));
+    expect(screen.getByLabelText("Paste your text")).toHaveValue(story);
+  });
+
+  it("cannot make two jobs while the first request is on its way", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    mockFetch((url, init) => {
+      if (url.endsWith("/api/capabilities")) {
+        return jsonResponse(capabilitiesFixture);
+      }
+      if (init?.method === "POST" && url.endsWith("/api/jobs")) {
+        posts += 1;
+        return new Promise<Response>(() => undefined);
+      }
+      return jsonResponse({}, 500);
+    });
+    render(<App />);
+    await user.type(await screen.findByLabelText("Paste your text"), "Once upon a time");
+    await user.click(screen.getByRole("button", { name: "Create audiobook" }));
+    await user.click(screen.getByRole("button", { name: "Story to audiobook" }));
+    expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled();
+    expect(posts).toBe(1);
   });
 
   it("keeps the story when the server cannot be reached", async () => {

@@ -189,6 +189,16 @@ describe("JobForm", () => {
     expect(payload.file?.name).toBe("captions.srt");
   });
 
+  it("does not start a job on Enter on an option", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(<JobForm capabilities={capabilitiesFixture} disabled={false} onSubmit={onSubmit} />);
+    await user.type(screen.getByLabelText("Paste your text"), "Hello");
+    screen.getByLabelText("English A").focus();
+    await user.keyboard("{Enter}");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("describes a voice with what the server says, and only that", () => {
     render(
       <JobForm
@@ -709,6 +719,41 @@ describe("JobForm", () => {
     await user.type(screen.getByLabelText("Paste your text"), "Ambiguous text snippet");
 
     expect(await screen.findByText(/Which language is this story in/)).toBeInTheDocument();
+  });
+
+  it("offers only languages that can be chosen when the language is unknown", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              encoding: "UTF-8",
+              language: "unknown",
+              confidence: 0,
+              needs_confirmation: true,
+              candidates: [
+                { language: "xx-XX", confidence: 0.3 },
+                { language: "en-US", confidence: 0.2 },
+              ],
+              chapters_count: 1,
+              chapters_preview: [],
+              duration_estimate_seconds: 30,
+              process_time_estimate_seconds: 4,
+              preview_lines: [],
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+    render(<JobForm capabilities={capabilitiesFixture} disabled={false} onSubmit={vi.fn()} />);
+    await user.click(screen.getByLabelText("Narrate as written"));
+    await user.type(screen.getByLabelText("Paste your text"), "Hm");
+    expect(await screen.findByText(/The language is not clear/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /30%/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /20%/ }));
+    expect(screen.getByLabelText("Story is in")).toHaveValue("en-US");
   });
 
   it("populates voices and enables generation when pasting text with Auto in Narrate mode", async () => {

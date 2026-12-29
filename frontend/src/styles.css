@@ -152,6 +152,10 @@ select {
   flex: none;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -887,7 +891,15 @@ output {
   gap: 14px;
 }
 
-.save-row-main > div {
+.save-row-main > .save-row-actions {
+  display: flex;
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+.save-row-main > div:first-child {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1266,15 +1278,21 @@ output {
   .start-fields {
     display: flex;
     flex-direction: column;
-    gap: 28px;
+    gap: 20px;
   }
 
   .library {
     order: 1;
+    margin: 8px 0;
     padding-bottom: 0;
   }
 
+  /* Its boxes join the page, so that Create can stick below the story too. */
   .options {
+    display: contents;
+  }
+
+  .options > * {
     order: 2;
   }
 
@@ -1406,12 +1424,12 @@ output {
     grid-column: 2 / 4;
   }
 
-  .chapter-length small {
+  .chapter:not(:has(.chapter-more-open)) .chapter-length small {
     display: none;
   }
 
   /* "Ready" goes without saying when the row can be played. */
-  .chapter-ready:not(.chapter-current) .chapter-status > span:only-child {
+  .chapter-ready:not(.chapter-current) .chapter-status:not(.chapter-status-mixed) > span:only-child {
     display: none;
   }
 
@@ -1462,8 +1480,8 @@ output {
     grid-row: 1;
   }
 
-  .player-previous {
-    display: none;
+  .player-controls {
+    gap: 0;
   }
 }
 

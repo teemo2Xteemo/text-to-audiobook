@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+
 import type { Voice } from "../api/types";
 import { useVoicePreview } from "../hooks/useVoicePreview";
 import { voiceDisplayParts } from "../lib/jobUi";
@@ -6,6 +8,8 @@ import { Icon } from "./Icon";
 import { Note } from "./Note";
 
 type VoicePickerProps = {
+  /** Stop a sample that plays, because the page shows something else. */
+  silent: boolean;
   voices: readonly Voice[];
   value: string;
   onChange: (id: string) => void;
@@ -19,6 +23,7 @@ type VoicePickerProps = {
 };
 
 export function VoicePicker({
+  silent,
   voices,
   value,
   onChange,
@@ -29,6 +34,12 @@ export function VoicePicker({
   onUseEdge,
 }: VoicePickerProps) {
   const preview = useVoicePreview();
+  const { stop } = preview;
+  useEffect(() => {
+    if (silent) {
+      stop();
+    }
+  }, [silent, stop]);
 
   return (
     <fieldset className="group">

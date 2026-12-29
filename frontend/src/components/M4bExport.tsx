@@ -5,6 +5,7 @@ import type { M4bState } from "../api/types";
 import { CHAPTER_POLL_INTERVAL_MS } from "../lib/constants";
 import { apiBaseUrl } from "../lib/env";
 import { playerSrc } from "../lib/jobUi";
+import { isTransientError, retryDelayMs } from "../lib/retry";
 import { SaveLink, SaveRow } from "./SaveRow";
 
 type M4bExportProps = {
@@ -17,6 +18,7 @@ export function M4bExport({ jobId, revision }: M4bExportProps) {
   const [state, setState] = useState<M4bState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [failures, setFailures] = useState(0);
   const building = state?.status === "building";
 
   useEffect(() => {
@@ -25,12 +27,13 @@ export function M4bExport({ jobId, revision }: M4bExportProps) {
       .then((next) => {
         if (!cancelled) {
           setState(next);
+          setFailures(0);
         }
       })
-      .catch(() => {
-        // Keep the last known state. A build in progress is asked for again.
-        if (!cancelled) {
-          setState((current) => (current ? { ...current } : current));
+      .catch((cause: unknown) => {
+        // Keep the last known state and ask again.
+        if (!cancelled && isTransientError(cause)) {
+          setFailures((count) => count + 1);
         }
       });
     return () => {
@@ -39,15 +42,15 @@ export function M4bExport({ jobId, revision }: M4bExportProps) {
   }, [jobId, revision, tick]);
 
   useEffect(() => {
-    if (!building) {
+    if (!building && failures === 0) {
       return;
     }
     const timer = window.setTimeout(
       () => setTick((current) => current + 1),
-      CHAPTER_POLL_INTERVAL_MS,
+      failures > 0 ? retryDelayMs(failures) : CHAPTER_POLL_INTERVAL_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [building, state]);
+  }, [building, failures, state]);
 
   async function build() {
     setError(null);

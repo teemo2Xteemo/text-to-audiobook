@@ -1,4 +1,5 @@
 import type { AnalyzeResponse } from "../api/types";
+import { UNKNOWN_LANGUAGE } from "../lib/constants";
 import { countLabel, languageDisplayName } from "../lib/jobUi";
 import { Note } from "./Note";
 
@@ -11,6 +12,10 @@ type StoryCheckProps = {
   analyzing: boolean;
   error: string | null;
   characters: number | null;
+  /** The size of the chosen file. Pasted text has none. */
+  fileSize: string | null;
+  /** Languages that can be chosen. The server may detect others. */
+  languages: readonly string[];
   /** True while the user has not said which language it is. */
   askLanguage: boolean;
   onConfirmLanguage: (language: string) => void;
@@ -22,6 +27,8 @@ export function StoryCheck({
   analyzing,
   error,
   characters,
+  fileSize,
+  languages,
   askLanguage,
   onConfirmLanguage,
 }: StoryCheckProps) {
@@ -40,6 +47,7 @@ export function StoryCheck({
     ) : null;
   }
 
+  const candidates = analysis.candidates.filter(({ language }) => languages.includes(language));
   const listed = analysis.chapters_preview.slice(0, CHAPTER_PREVIEW_LIMIT);
   const found = analysis.chapters_span_count ?? analysis.chapters_preview.length;
   const facts = [
@@ -50,15 +58,20 @@ export function StoryCheck({
   return (
     <section className="story-check" aria-label="About your story" aria-busy={analyzing}>
       <p>
-        Looks like {languageDisplayName(analysis.language)} ({Math.round(analysis.confidence * 100)}%
-        sure), with {facts.join(" and ")}.{" "}
-        <span className="hint">Text encoding {analysis.encoding.toUpperCase()}.</span>
+        {analysis.language === UNKNOWN_LANGUAGE
+          ? "The language is not clear. There are "
+          : `Looks like ${languageDisplayName(analysis.language)} (${Math.round(analysis.confidence * 100)}% sure), with `}
+        {facts.join(" and ")}.{" "}
+        <span className="hint">
+          Text encoding {analysis.encoding.toUpperCase()}
+          {fileSize ? `, ${fileSize}` : ""}.
+        </span>
       </p>
 
       {askLanguage ? (
         <Note
           title="Which language is this story in?"
-          actions={analysis.candidates.map(({ language, confidence }) => (
+          actions={candidates.map(({ language, confidence }) => (
             <button
               key={language}
               type="button"
@@ -73,6 +86,7 @@ export function StoryCheck({
             {analysis.confidence < 0.7
               ? "The text could be in more than one language."
               : "The text is too short to be sure."}
+            {candidates.length === 0 ? " Choose it under “Story is in”." : ""}
           </span>
         </Note>
       ) : null}

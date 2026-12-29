@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon } from "./components/Icon";
 import { JobForm } from "./components/JobForm";
@@ -10,7 +10,7 @@ import { jobFromView, useJob } from "./hooks/useJob";
 import { useLibrary } from "./hooks/useLibrary";
 import type { CreateJobInput } from "./api/types";
 import { THEME_STORAGE_KEY } from "./lib/constants";
-import { friendlyError } from "./lib/jobUi";
+import { friendlyError, isTerminalStatus } from "./lib/jobUi";
 import { storyName, UNNAMED } from "./lib/library";
 
 type ThemeMode = "dark" | "light";
@@ -35,6 +35,11 @@ export default function App() {
   const currentJob = jobFromView(job);
   const { activeId } = job;
   const { add, entries } = library;
+  // The job made from the story that is still in the form.
+  const [sentJobId, setSentJobId] = useState<string | null>(null);
+  const [storyRevision, setStoryRevision] = useState(0);
+  const startPage = useRef<HTMLElement | null>(null);
+  const shownJobId = useRef<string | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -62,14 +67,40 @@ export default function App() {
     async (input: CreateJobInput) => {
       const id = await job.submit(input);
       if (id) {
+        setSentJobId(id);
         add(id, storyName(input));
       }
     },
     [add, job.submit],
   );
 
+  // Leaving a job: a story that failed stays in the form to try again, another one is done with.
+  const wentWrong = useRef(false);
+  useEffect(() => {
+    if (activeId) {
+      wentWrong.current = job.status === "error";
+    }
+  }, [activeId, job.status]);
+  useEffect(() => {
+    const left = shownJobId.current;
+    shownJobId.current = activeId;
+    if (left === null || activeId !== null) {
+      return;
+    }
+    if (left === sentJobId) {
+      setSentJobId(null);
+      if (!wentWrong.current) {
+        setStoryRevision((current) => current + 1);
+      }
+    }
+    startPage.current?.querySelector("h1")?.focus();
+  }, [activeId, sentJobId]);
+
   const createError = job.status === "error" && !activeId ? job.error : null;
   const openError = job.status === "error" && activeId && !currentJob ? job.error : null;
+  // Polling ended with an answer that waiting does not fix, such as 404.
+  const pollError =
+    job.status === "error" && currentJob && !isTerminalStatus(currentJob.status) ? job.error : null;
   const name = entries.find((entry) => entry.id === activeId)?.name ?? UNNAMED;
 
   return (
@@ -114,6 +145,8 @@ export default function App() {
           reconnecting={job.reconnecting}
           continuing={job.continuing}
           continueError={job.continueError}
+          pollError={pollError}
+          onReopen={() => job.open(activeId)}
           onContinueWithEdge={() => void job.continueWithEdge(activeId)}
           onRefresh={() => void job.refresh(activeId)}
         />
@@ -142,20 +175,26 @@ export default function App() {
             </p>
           )}
         </main>
-      ) : capabilities.status === "success" ? (
-        <main>
+      ) : null}
+
+      {capabilities.status === "success" ? (
+        <main ref={startPage} hidden={activeId !== null}>
           <JobForm
             capabilities={capabilities.data}
-            disabled={job.status === "loading"}
+            hidden={activeId !== null}
+            storyRevision={storyRevision}
+            disabled={!activeId && job.status === "loading"}
             createErrorType={createError?.error_type}
             createErrorMessage={createError?.message}
             createStatus={createError?.status}
             onSubmit={(input) => void create(input)}
           >
-            <Library entries={entries} onOpen={job.open} onGone={library.remove} />
+            {activeId ? null : (
+              <Library entries={entries} onOpen={job.open} onGone={library.remove} />
+            )}
           </JobForm>
         </main>
-      ) : (
+      ) : activeId ? null : (
         <main className="plain">
           <h1>Start with a story</h1>
           {capabilities.status === "error" ? (

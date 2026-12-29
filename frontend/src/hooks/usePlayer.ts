@@ -70,11 +70,16 @@ export function usePlayer(jobId: string, chaptersTotal: number) {
       return;
     }
     if (audio.paused) {
+      if (failed) {
+        // An element that failed stays failed until it loads again.
+        setFailed(false);
+        audio.load();
+      }
       void audio.play()?.catch(() => undefined);
     } else {
       audio.pause();
     }
-  }, []);
+  }, [failed]);
 
   const playChapter = useCallback(
     (item: ChapterListItem) => {
@@ -82,13 +87,14 @@ export function usePlayer(jobId: string, chaptersTotal: number) {
       if (!next) {
         return;
       }
-      if (track?.src === next.src) {
+      // A chapter made again has a new address, but the button still pauses the old sound.
+      if (track?.src === next.src || (playing && track?.ordinal === next.ordinal)) {
         toggle();
       } else {
         start(next);
       }
     },
-    [start, toggle, track],
+    [playing, start, toggle, track],
   );
 
   const move = useCallback(
