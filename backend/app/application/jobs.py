@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 try:
     import fcntl
@@ -429,24 +430,9 @@ class JobService:
             raise DomainError(ErrorType.INVALID_INPUT, "job cannot be retried")
         self._reject_while_chapters_run(job_id)
         assert_legal_transition(job.status, JobStatus.QUEUED)
-        job = replace(
-            job,
-            status=JobStatus.QUEUED,
-            error_type=None,
-            message=None,
-            error_stage=None,
-            chunk_current=0,
-            chunk_total=0,
-            recovery_attempts=0,
-            run_count=0,
-            stalled_runs=0,
-            continue_requested=False,
-            progress_marker=0,
-            run_baseline_marker=0,
-            handled_rq_id=None,
-        )
+        failed, job = job, _fresh_run(job)
         await self._jobs.save(job)
-        await self._queue.enqueue(job.id, run_count=0)
+        await self._enqueue_or_restore(job, failed)
         logger.info(
             "job_retried",
             extra={
@@ -679,28 +665,22 @@ class JobService:
             # "edge" on chapters while the job is still pinned to Fish.
             warning = self._retarget_for_edge(current, previous)
             assert_legal_transition(current.status, JobStatus.QUEUED)
-            queued = replace(
+            queued = _fresh_run(
                 current,
-                status=JobStatus.QUEUED,
-                error_type=None,
-                message=None,
-                error_stage=None,
-                chunk_current=0,
-                chunk_total=0,
-                recovery_attempts=0,
-                run_count=0,
-                stalled_runs=0,
-                continue_requested=False,
-                progress_marker=0,
-                run_baseline_marker=0,
-                handled_rq_id=None,
                 tts_engine=EDGE_ENGINE,
                 voice=voice,
                 edge_fallback_note=warning,
             )
             await self._jobs.save(queued)
             self._stamp_edge_chapters(queued)
-        await self._queue.enqueue(queued.id, run_count=0, keep_running=False)
+        # The audio is already retargeted, so only the failure comes back, not the old engine.
+        failed = replace(
+            current,
+            tts_engine=queued.tts_engine,
+            voice=queued.voice,
+            edge_fallback_note=queued.edge_fallback_note,
+        )
+        await self._enqueue_or_restore(queued, failed)
         logger.info(
             "job_continue_with_edge",
             extra={
@@ -800,6 +780,7 @@ class JobService:
         blocked = self._continuation_blocked(job)
         if blocked is not None:
             return await self.mark_failed(job.id, ErrorType.TIMEOUT, blocked)
+        yielded = job
         job = replace(
             job,
             run_count=job.run_count + 1,
@@ -807,7 +788,7 @@ class JobService:
             run_baseline_marker=job.progress_marker,
         )
         await self._jobs.save(job)
-        await self._queue.enqueue(job.id, run_count=job.run_count, keep_running=True)
+        await self._enqueue_or_restore(job, yielded, keep_running=True)
         logger.info(
             "job_continued",
             extra={
@@ -859,6 +840,7 @@ class JobService:
                 job = replace(job, handled_rq_id=rq_job_id)
                 await self._jobs.save(job)
             return await self.mark_failed(job.id, ErrorType.TIMEOUT, blocked)
+        stopped = job
         job = replace(
             job,
             progress_marker=live_marker,
@@ -870,7 +852,7 @@ class JobService:
             handled_rq_id=rq_job_id,
         )
         await self._jobs.save(job)
-        await self._queue.enqueue(job.id, run_count=job.run_count, keep_running=True)
+        await self._enqueue_or_restore(job, stopped, keep_running=True)
         logger.info(
             "job_continued",
             extra={
@@ -962,9 +944,7 @@ class JobService:
             handled_rq_id=None,
         )
         await self._jobs.save(updated)
-        await self._queue.enqueue(
-            updated.id, run_count=updated.run_count, keep_running=keep_running
-        )
+        await self._enqueue_or_restore(updated, job, keep_running=keep_running)
         logger.info(
             "job_recovered",
             extra={
@@ -975,6 +955,26 @@ class JobService:
             },
         )
         return True
+
+    async def _enqueue_or_restore(
+        self, job: Job, previous: Job, *, keep_running: bool = False
+    ) -> None:
+        """Queue the saved ``job``. If that fails, bring back ``previous`` and raise.
+
+        Otherwise the job would wait for a run that nobody will start.
+        """
+        try:
+            await self._queue.enqueue(job.id, run_count=job.run_count, keep_running=keep_running)
+        except Exception:
+            # The task may have arrived although the answer did not. A worker that
+            # already changed the job owns it now.
+            if await self._filesystem().get_job(job.id) == job:
+                await self._jobs.save(previous)
+            logger.warning(
+                "job_enqueue_rolled_back",
+                extra={"job_id": job.id, "chunk_id": None, "status": previous.status.value},
+            )
+            raise
 
     def output_audio_path(self, job: Job) -> Path:
         return self._job_directory(job.id) / f"output.{job.output_format.value}"
@@ -1068,6 +1068,27 @@ class _JobStoreDiskAdapter:
 
     async def list_job_ids(self) -> list[str]:
         return list(await self._jobs.list_ids())
+
+
+def _fresh_run(job: Job, **changes: Any) -> Job:
+    """The job, queued again with the counters and the failure of its last run cleared."""
+    return replace(
+        job,
+        status=JobStatus.QUEUED,
+        error_type=None,
+        message=None,
+        error_stage=None,
+        chunk_current=0,
+        chunk_total=0,
+        recovery_attempts=0,
+        run_count=0,
+        stalled_runs=0,
+        continue_requested=False,
+        progress_marker=0,
+        run_baseline_marker=0,
+        handled_rq_id=None,
+        **changes,
+    )
 
 
 def _effective_engine(job: Job, default_engine: str) -> str:
