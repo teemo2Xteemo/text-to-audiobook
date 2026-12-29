@@ -13,6 +13,7 @@ from app.config.factory import (
     ProviderConfigurationError,
     build_job_service,
     build_orchestrator,
+    clean_cache_if_due,
     settings_for_translation_pin,
     settings_for_tts_pin,
 )
@@ -29,11 +30,13 @@ logger = logging.getLogger(__name__)
 def process_job(job_id: str) -> None:
     """Sync RQ entry: load job + source, run orchestrator, persist via JobStore."""
     asyncio.run(_process_job_async(job_id))
+    clean_cache_if_due(Settings())
 
 
 def boot() -> None:
     settings = Settings()
     asyncio.run(_recover_async(settings))
+    clean_cache_if_due(settings)
     _listen(settings)
 
 

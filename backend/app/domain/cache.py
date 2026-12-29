@@ -3,12 +3,27 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any
 
 from app.domain.audio import TTSSettings
 
 CACHE_OPERATIONS = frozenset({"translation", "tts", "normalization"})
+
+
+@dataclass(frozen=True)
+class CacheStats:
+    """What the shared artifact cache holds, and how lookups have gone so far."""
+
+    files: int
+    size_bytes: int
+    hits: int
+    misses: int
+
+    @property
+    def hit_ratio(self) -> float | None:
+        lookups = self.hits + self.misses
+        return self.hits / lookups if lookups else None
 
 
 def build_cache_key(

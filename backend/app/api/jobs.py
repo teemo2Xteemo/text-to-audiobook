@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -37,7 +37,7 @@ from app.application.capabilities import engine_label
 from app.application.jobs import JobService
 from app.application.pipeline.chapter_zip import iter_stored_zip
 from app.application.pipeline.chapters import ChapterKind, split_chapters_detailed
-from app.config.factory import build_artifact_cache
+from app.config.factory import build_artifact_cache, clean_cache_if_due
 from app.config.settings import Settings
 from app.domain.audio import TTSSettings, ensure_valid_speed
 from app.domain.chapters import ChapterManifest, ChapterStatus
@@ -634,6 +634,7 @@ _preview_rate_limiter = InMemoryRateLimiter()
 async def tts_preview(
     req: TTSPreviewRequest,
     request: Request,
+    background: BackgroundTasks,
     settings: Settings = Depends(get_settings),
     tts: TTSProvider = Depends(get_tts_provider),
     engines: dict[str, TTSProvider | None] = Depends(get_tts_engines),
@@ -678,7 +679,8 @@ async def tts_preview(
     cached = settings.storage_path / ".provider-tmp" / "tts" / f"preview-{uuid.uuid4().hex}"
     cached.parent.mkdir(parents=True, exist_ok=True)
     try:
-        if cache.fill_tts(destination=cached, **cache_args):
+        # Off the event loop: a lookup also talks to Redis.
+        if await run_in_threadpool(cache.fill_tts, destination=cached, **cache_args):
             audio_bytes = cached.read_bytes()
         else:
             try:
@@ -695,7 +697,8 @@ async def tts_preview(
                 raise DomainError(ErrorType.STORAGE_FAILED, "synthesized audio artifact missing")
             try:
                 audio_bytes = artifact.path.read_bytes()
-                cache.store_tts(source=artifact.path, **cache_args)
+                await run_in_threadpool(cache.store_tts, source=artifact.path, **cache_args)
+                background.add_task(clean_cache_if_due, settings)
             finally:
                 artifact.path.unlink(missing_ok=True)
     finally:

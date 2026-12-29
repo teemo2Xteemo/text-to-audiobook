@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from app.domain.audio import AudioArtifact, TTSSettings, Voice
+from app.domain.cache import CacheStats
 from app.domain.chapters import ChapterManifest
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import Job, OutputFormat
@@ -143,6 +144,12 @@ class ArtifactCache(Protocol):
     def get(self, operation: str, key: str, destination: Path) -> bool: ...
 
     def put(self, operation: str, key: str, source: Path) -> None: ...
+
+
+class CacheStatsReader(Protocol):
+    def stats(self) -> CacheStats | None:
+        """Totals for the shared artifact cache, or ``None`` when they are unavailable."""
+        ...
 
 
 class ChapterManifestStore(Protocol):

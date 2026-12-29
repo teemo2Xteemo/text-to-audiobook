@@ -146,6 +146,7 @@ def _orchestrator(
     text_normalizer: object | None = None,
     max_stalled_runs: int | None = None,
     max_job_runs: int | None = None,
+    prune_chunk_audio: bool | None = None,
 ) -> tuple[
     PipelineOrchestrator,
     Path,
@@ -183,6 +184,8 @@ def _orchestrator(
         kwargs["max_stalled_runs"] = max_stalled_runs
     if max_job_runs is not None:
         kwargs["max_job_runs"] = max_job_runs
+    if prune_chunk_audio is not None:
+        kwargs["prune_chunk_audio"] = prune_chunk_audio
     if artifact_cache is not None:
         kwargs["artifact_cache"] = artifact_cache
     if max_chars is not None:

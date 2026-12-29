@@ -26,6 +26,7 @@ from app.domain.jobs import Job, JobMode, JobStatus, OutputFormat
 from app.domain.retry import RetryPolicy
 from app.domain.subtitles import DocumentFormat
 from app.infrastructure.artifact_cache_fs import FilesystemArtifactCache
+from app.infrastructure.artifact_cache_index import IndexedArtifactCache
 from app.infrastructure.fake_audio import FakeAudioProcessor
 from app.infrastructure.ffmpeg_audio import FFmpegAudioProcessor
 from app.providers.language_detection.cpu import CpuLanguageDetector
@@ -98,8 +99,9 @@ def test_artifact_cache_root_is_storage_cache_without_cache_path_setting(tmp_pat
     settings = Settings(_env_file=None, storage_path=tmp_path)
     cache = build_artifact_cache(settings)
     assert isinstance(cache, PipelineArtifactCache)
-    assert isinstance(cache._store, FilesystemArtifactCache)
-    assert cache._store._root == tmp_path / "cache"
+    assert isinstance(cache._store, IndexedArtifactCache)
+    assert isinstance(cache._store._blobs, FilesystemArtifactCache)
+    assert cache._store._blobs._root == tmp_path / "cache"
     assert "cache_path" not in Settings.model_fields
 
 
@@ -138,6 +140,7 @@ def test_build_orchestrator_injects_conservative_narration(
     assert seen["translation_concurrency"] == 2
     assert seen["tts_concurrency"] == 2
     assert seen["max_chars"] == 1200
+    assert seen["prune_chunk_audio"] is True
 
 
 def test_build_orchestrator_injects_retry_policy_from_env(
