@@ -820,12 +820,12 @@ describe("JobForm", () => {
         ok(
           url.includes("/api/analyze")
             ? { encoding: "UTF-8", language: "en-US", confidence: 1, needs_confirmation: false, candidates: [], chapters_count: 1, chapters_preview: [], duration_estimate_seconds: 1, process_time_estimate_seconds: 1, preview_lines: [] }
-            : { audio_base64: "AAAA", mime_type: "audio/mpeg" },
+            : { audio_base64: "AAAA", mime_type: "audio/mpeg", playback_rate: 1.5 },
         ),
       );
       vi.stubGlobal("fetch", fetchMock);
       vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
-      render(<JobForm capabilities={enginesCaps} disabled={false} onSubmit={() => undefined} />);
+      const { container } = render(<JobForm capabilities={enginesCaps} disabled={false} onSubmit={() => undefined} />);
       await user.selectOptions(screen.getByLabelText("Voice engine"), "fish");
       await user.type(screen.getByLabelText("Paste story"), "Hello there");
       await user.click(await screen.findByRole("button", { name: /Listen/i }));
@@ -834,6 +834,9 @@ describe("JobForm", () => {
         voice: "fish:en",
         tts_engine: "fish",
       });
+      // The engine ignored `speed`, so the player applies it.
+      const audios = Array.from(container.querySelectorAll("audio"));
+      await waitFor(() => expect(audios.map((a) => a.playbackRate)).toContain(1.5));
       vi.unstubAllGlobals();
     });
 
@@ -848,6 +851,38 @@ describe("JobForm", () => {
       expect(screen.getByLabelText("Voice engine")).toHaveValue("fish");
     });
 
+    it.each([
+      ["unavailable", "vieneu"],
+      ["no longer configured", "removed-engine"],
+    ])("falls back to the default engine when the stored one is %s", async (_label, stored) => {
+      const user = userEvent.setup();
+      const onSubmit = vi.fn();
+      localStorage.setItem("audiobook_studio_tts_engine", stored);
+      render(<JobForm capabilities={enginesCaps} disabled={false} onSubmit={onSubmit} />);
+      expect(screen.getByLabelText("Voice engine")).toHaveValue("edge");
+      expect(screen.getByLabelText("Voice")).toHaveValue("fake-en");
+      await user.type(screen.getByLabelText("Paste story"), "Hello");
+      await user.click(screen.getByRole("button", { name: "Generate" }));
+      expect(onSubmit.mock.calls[0]?.[0].ttsEngine).toBeUndefined();
+    });
+
+    it.each([
+      ["another engine", "VieNeu is not available right now"],
+      ["a non-voice setting", "text normalization is not configured on this server"],
+    ])("hides Use Edge instead when the error is about %s", (_label, message) => {
+      localStorage.setItem("audiobook_studio_tts_engine", "fish");
+      render(
+        <JobForm
+          capabilities={enginesCaps}
+          disabled={false}
+          onSubmit={() => undefined}
+          createErrorType="PROVIDER_CONFIGURATION_ERROR"
+          createErrorMessage={message}
+        />,
+      );
+      expect(screen.queryByRole("button", { name: "Use Edge instead" })).toBeNull();
+    });
+
     it("offers Use Edge instead after a provider configuration error, without resubmitting", async () => {
       const user = userEvent.setup();
       const onSubmit = vi.fn();
@@ -858,6 +893,7 @@ describe("JobForm", () => {
           disabled={false}
           onSubmit={onSubmit}
           createErrorType="PROVIDER_CONFIGURATION_ERROR"
+          createErrorMessage="Fish Audio is not available right now"
         />,
       );
       await user.click(screen.getByRole("button", { name: "Use Edge instead" }));

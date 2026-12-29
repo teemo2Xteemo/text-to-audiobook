@@ -25,6 +25,11 @@ FAMILY_PREFERENCES: dict[str, list[str]] = {
 }
 
 
+def language_family(tag: str) -> str:
+    """Primary subtag, lowercased: ``en`` for ``en-GB`` and ``en_US``."""
+    return tag.strip().replace("_", "-").split("-")[0].lower()
+
+
 @dataclass(frozen=True)
 class LanguageDetection:
     language_code: str

@@ -21,7 +21,7 @@ def get_job_service(request: Request) -> JobService:
     existing = getattr(request.app.state, "job_service", None)
     if existing is not None:
         return existing
-    created = build_job_service(request.app.state.settings)
+    created = build_job_service(request.app.state.settings, tts_engines=get_tts_engines(request))
     request.app.state.job_service = created
     return created
 
@@ -30,7 +30,9 @@ def get_capabilities_service(request: Request) -> CapabilitiesService:
     existing = getattr(request.app.state, "capabilities_service", None)
     if existing is not None:
         return existing
-    created = build_capabilities_service(request.app.state.settings)
+    created = build_capabilities_service(
+        request.app.state.settings, tts_engines=get_tts_engines(request)
+    )
     request.app.state.capabilities_service = created
     return created
 
@@ -48,7 +50,10 @@ def get_tts_provider(request: Request) -> TTSProvider:
     existing = getattr(request.app.state, "tts_provider", None)
     if existing is not None:
         return existing
-    created = build_tts_provider(request.app.state.settings)
+    settings = request.app.state.settings
+    shared = get_tts_engines(request).get(settings.tts_provider.strip().lower())
+    # Building again surfaces the configuration error behind a ``None`` engine.
+    created = shared if shared is not None else build_tts_provider(settings)
     request.app.state.tts_provider = created
     return created
 

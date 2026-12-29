@@ -29,7 +29,11 @@ import pytest
 import app.providers.tts.vieneu as vieneu_module
 from app.domain.audio import TTSSettings
 from app.domain.errors import DomainError, ErrorType
-from app.providers.tts.vieneu import CAPABILITIES_BACKOFF_SECONDS, VieneuTTSProvider
+from app.providers.tts.vieneu import (
+    CAPABILITIES_BACKOFF_SECONDS,
+    VOICES_TTL_SECONDS,
+    VieneuTTSProvider,
+)
 
 
 class FakeResponse:
@@ -259,3 +263,100 @@ def test_factory_builds_without_network(tmp_path: Path) -> None:
 
     p = build_tts_provider(Settings(tts_provider="vieneu", storage_path=tmp_path))
     assert p.max_concurrency == 1
+
+
+@pytest.mark.parametrize("language", ["vi", "vi_VN"])
+def test_same_language_family_is_accepted(tmp_path: Path, language: str) -> None:
+    opener = FakeOpener()
+    provider = _provider(tmp_path, opener)
+    asyncio.run(provider.synthesize("Xin chào", language, "vieneu:Bao", TTSSettings()))
+    assert len(opener.speech_calls()) == 1
+
+
+def test_other_language_is_rejected(tmp_path: Path) -> None:
+    opener = FakeOpener()
+    with pytest.raises(DomainError) as ei:
+        asyncio.run(
+            _provider(tmp_path, opener).synthesize("Hi", "en-US", "vieneu:Bao", TTSSettings())
+        )
+    assert ei.value.error_type == ErrorType.UNSUPPORTED_LANGUAGE
+    assert opener.calls == []
+
+
+def test_overlapping_probes_share_one_request_each(tmp_path: Path) -> None:
+    release = threading.Event()
+    calls: list[str] = []
+
+    def opener(request: Any, timeout: float | None = None) -> FakeResponse:
+        calls.append(request.full_url.rsplit("/", 1)[-1])
+        assert release.wait(5)
+        return FakeResponse(b'["A"]')
+
+    p = VieneuTTSProvider(
+        tmp_path, base_url="http://v/v1", model="m", timeout_seconds=5, opener=opener
+    )
+
+    async def main() -> None:
+        tasks = [asyncio.create_task(p.check_available()) for _ in range(3)]
+        tasks += [asyncio.create_task(p.refresh_voices(backoff_seconds=0)) for _ in range(3)]
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(main())
+    assert sorted(calls) == ["health", "voices"]
+
+
+def test_cancelled_caller_does_not_cancel_the_shared_probe(tmp_path: Path) -> None:
+    release = threading.Event()
+
+    def opener(request: Any, timeout: float | None = None) -> FakeResponse:
+        assert release.wait(5)
+        return FakeResponse(b'["A"]')
+
+    p = VieneuTTSProvider(
+        tmp_path, base_url="http://v/v1", model="m", timeout_seconds=5, opener=opener
+    )
+
+    async def main() -> None:
+        first = asyncio.create_task(p.refresh_voices())
+        second = asyncio.create_task(p.refresh_voices())
+        await asyncio.sleep(0.05)
+        first.cancel()
+        release.set()
+        await second
+
+    asyncio.run(main())
+    assert [v.id for v in p.all_voices()] == ["vieneu:A"]
+
+
+def test_voice_cache_expires_and_survives_a_failed_refetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [100.0]
+    monkeypatch.setattr(vieneu_module.time, "monotonic", lambda: clock[0])
+    opener = FakeOpener(voices=["A"])
+    p = _provider(tmp_path, opener)
+    _refresh(p)
+    opener.voices = ["A", "B"]
+    clock[0] += VOICES_TTL_SECONDS - 1
+    _refresh(p, backoff_seconds=0)
+    assert len(opener.calls) == 1
+    clock[0] += 2
+    _refresh(p)
+    assert [v.label for v in p.all_voices()] == ["A", "B"]
+
+    clock[0] += VOICES_TTL_SECONDS + 1
+    opener.fail = urllib.error.URLError("down")
+    _refresh(p)
+    assert [v.label for v in p.all_voices()] == ["A", "B"]
+    # Chunks pass backoff 0. A known list must not cost each of them a probe.
+    _refresh(p, backoff_seconds=0)
+    assert len(opener.calls) == 3
+
+
+def test_healthy_sidecar_without_voices_is_unavailable(tmp_path: Path) -> None:
+    p = _provider(tmp_path, FakeOpener(voices=[]))
+    with pytest.raises(DomainError) as ei:
+        asyncio.run(p.check_available())
+    assert ei.value.error_type == ErrorType.PROVIDER_CONFIGURATION_ERROR

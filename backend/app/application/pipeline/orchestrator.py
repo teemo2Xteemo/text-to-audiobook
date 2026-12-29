@@ -1130,6 +1130,8 @@ class PipelineOrchestrator:
             try:
                 narrated_path = workspace / "chunks" / f"{chunk.id}.narrated.txt"
                 narrated = narrated_path.read_text(encoding="utf-8")
+                # Named after the output format, not the engine's container: VieNeu writes
+                # WAV bytes here. FFmpeg probes content, and resume relies on this name.
                 raw_path = workspace / "audio" / f"{chunk.id}.{ext}"
                 if not checkpoints.is_complete(chunk.id, STAGE_TTS):
 

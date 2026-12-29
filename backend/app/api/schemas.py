@@ -290,3 +290,5 @@ class TTSPreviewRequest(BaseModel):
 class TTSPreviewResponse(BaseModel):
     audio_base64: str
     mime_type: str = "audio/mpeg"
+    # Speed the player must apply because the engine ignores it (the API image has no FFmpeg).
+    playback_rate: float = 1.0

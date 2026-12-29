@@ -495,6 +495,10 @@ export type FriendlyErrorResult = {
 const NORMALIZATION_FAILED_SUMMARY =
   "Spelling out numbers and dates failed. Please try again or turn it off.";
 
+// Chunk size is the system's choice, so "check your text" would send the user the wrong way.
+const TTS_REJECTED_SUMMARY =
+  "The voice engine rejected part of the text. Try a different voice or engine.";
+
 const ERROR_SUMMARY_MAP: Record<string, string> = {
   PROVIDER_CONFIGURATION_ERROR:
     "Service configuration issue. The service encountered a configuration error.",
@@ -518,8 +522,12 @@ export function friendlyError(
   // Normalization reuses TRANSLATION_FAILED (fixed error codes); its message names the step.
   const isNormalization =
     normType === "TRANSLATION_FAILED" && normMessage.startsWith("text normalization");
+  const isTtsRejection =
+    normType === "INVALID_INPUT" && normMessage.startsWith("tts provider rejected");
   const summary =
-    (isNormalization ? NORMALIZATION_FAILED_SUMMARY : ERROR_SUMMARY_MAP[normType]) ||
+    (isNormalization && NORMALIZATION_FAILED_SUMMARY) ||
+    (isTtsRejection && TTS_REJECTED_SUMMARY) ||
+    ERROR_SUMMARY_MAP[normType] ||
     "An unexpected error occurred while processing the request.";
 
   let details: string | undefined;

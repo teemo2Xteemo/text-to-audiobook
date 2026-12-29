@@ -196,6 +196,16 @@ Set `TTS_PROVIDER=vieneu` (or pick the engine per job); `VIENEU_PRECISION=fp32|i
 `VIENEU_MODEL_DIR` (model cache mount) configure the sidecar. The build is pinned to an upstream commit in `docker-compose.yml`; bumping it is a manual, reviewed change.
 The default `docker compose up` is unchanged.
 
+Known limits:
+
+- `VIENEU_MAX_CONCURRENCY` applies per job. A CPU sidecar serves one stream at a time (fp32) and
+  answers 429 when its queue is full, so keep `WORKER_CONCURRENCY=1` and one worker container.
+- A job pins the engine, not the model. Changing `FISH_AUDIO_MODEL` or `VIENEU_PRECISION` while a
+  job is unfinished mixes two models in one audiobook. Let running jobs finish first.
+- Raw chunk files are named after the output format, so a VieNeu chunk called `chunk-000.mp3` holds
+  WAV data. FFmpeg reads the content, so the final audio is correct.
+- Voices added on the sidecar appear within about 5 minutes.
+
 **Long books on CPU.** The sidecar runs at roughly RTF 0.5–0.7 on a 4-core CPU, so one
 worker run covers about 45–60 minutes of audio at the default budget. The job continues
 itself onto the next run and keeps finished chunks. A timeout that still made checkpoint
@@ -313,9 +323,12 @@ curl -sS -X POST http://127.0.0.1:8000/api/tts/preview \
 ```json
 {
   "audio_base64": "<base64-encoded-audio>",
-  "mime_type": "audio/mpeg"
+  "mime_type": "audio/mpeg",
+  "playback_rate": 1.0
 }
 ```
+
+`playback_rate` is the speed the player must apply itself. It differs from 1.0 only for engines that ignore `speed` (VieNeu).
 
 > [!NOTE]
 > **Rate Limiting & Reverse Proxy Configuration:**
