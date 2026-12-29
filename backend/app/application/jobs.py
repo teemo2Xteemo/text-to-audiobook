@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -157,13 +158,8 @@ class JobService:
         subtitle = command.mode is JobMode.SUBTITLE
         if not subtitle:
             ensure_valid_speed(command.speed)
-        text = command.text.strip()
-        if not text:
-            raise DomainError(ErrorType.INVALID_INPUT, "text is required")
-        if not subtitle:
-            _reject_ass_outside_subtitle_mode(text, command.source_filename)
-        if is_srt_document(text):
-            _reject_unreadable_timecode(text)
+        # A long story takes seconds to scan, and the API serves everybody on this loop.
+        text, detected_format = await asyncio.to_thread(_read_story, command)
         if subtitle:
             output_format = OutputFormat.MP3
             voice = None
@@ -328,9 +324,8 @@ class JobService:
         document_format: DocumentFormat | None = None
         source_name = sanitize_source_name(command.source_filename)
         if subtitle:
-            detected = detect_document_format(text)
-            if detected in SUBTITLE_FORMATS:
-                document_format = detected
+            if detected_format in SUBTITLE_FORMATS:
+                document_format = detected_format
             else:
                 document_format = _parse_document_format(command.document_format)
 
@@ -1128,6 +1123,19 @@ class _JobStoreDiskAdapter:
 
     async def list_job_ids(self) -> list[str]:
         return list(await self._jobs.list_ids())
+
+
+def _read_story(command: CreateJobCommand) -> tuple[str, DocumentFormat | None]:
+    """Validate the text. The format is only looked up in subtitle mode, which needs it."""
+    subtitle = command.mode is JobMode.SUBTITLE
+    text = command.text.strip()
+    if not text:
+        raise DomainError(ErrorType.INVALID_INPUT, "text is required")
+    if not subtitle:
+        _reject_ass_outside_subtitle_mode(text, command.source_filename)
+    if is_srt_document(text):
+        _reject_unreadable_timecode(text)
+    return text, detect_document_format(text) if subtitle else None
 
 
 def _fresh_run(job: Job, **changes: Any) -> Job:

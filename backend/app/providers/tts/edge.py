@@ -5,6 +5,7 @@ import concurrent.futures
 import logging
 import re
 import shutil
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -48,6 +49,8 @@ DEFAULT_EDGE_TTS_MAX_CHARS = 500
 _EDGE_MAX_ATTEMPTS = 2
 _EDGE_RETRY_BACKOFF_SECONDS = 2.0
 _EDGE_SEGMENT_PAUSE_SECONDS = 0.3
+# How long a failed voice list is reported before anybody asks Edge again.
+_VOICES_BACKOFF_SECONDS = 30.0
 
 
 class EdgeTTSProvider:
@@ -75,6 +78,23 @@ class EdgeTTSProvider:
         )
         self._voices: list[Voice] | None = None
         self._voices_by_language: dict[str, list[Voice]] | None = None
+        self._voices_error: DomainError | None = None
+        self._voices_failed_at = 0.0
+
+    async def refresh_voices(self, *, backoff_seconds: float = _VOICES_BACKOFF_SECONDS) -> None:
+        """Fetch the voice list off the event loop, once. Never raises: ``all_voices``
+        reports the failure. A failed fetch is not repeated within ``backoff_seconds``."""
+        if self._voices is not None or self._failed_within(backoff_seconds):
+            return
+        try:
+            await asyncio.to_thread(self._fetch_voices)
+        except DomainError as exc:
+            logger.warning("edge_voices_unavailable", extra={"reason": exc.error_type.value})
+
+    def _failed_within(self, seconds: float) -> bool:
+        return self._voices_error is not None and (
+            time.monotonic() - self._voices_failed_at < seconds
+        )
 
     def voices_for(self, language: str) -> Sequence[Voice]:
         if self._voices_by_language is None:
@@ -153,14 +173,23 @@ class EdgeTTSProvider:
         return self._all_voices()
 
     def _all_voices(self) -> list[Voice]:
-        if self._voices is None:
-            try:
-                records = self._client.list_voices()
-            except DomainError:
+        if self._voices is not None:
+            return self._voices
+        if self._voices_error is not None and self._failed_within(_VOICES_BACKOFF_SECONDS):
+            raise self._voices_error
+        return self._fetch_voices()
+
+    def _fetch_voices(self) -> list[Voice]:
+        try:
+            records = self._client.list_voices()
+        except Exception as exc:
+            error = exc if isinstance(exc, DomainError) else _map_edge_error(exc)
+            self._voices_error, self._voices_failed_at = error, time.monotonic()
+            if error is exc:
                 raise
-            except Exception as exc:
-                raise _map_edge_error(exc) from exc
-            self._voices = [_to_voice(record) for record in records if _usable_record(record)]
+            raise error from exc
+        self._voices = [_to_voice(record) for record in records if _usable_record(record)]
+        self._voices_error = None
         return self._voices
 
 
