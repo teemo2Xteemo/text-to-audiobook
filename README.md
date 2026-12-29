@@ -501,7 +501,7 @@ RQ **soft timeout** (`JobTimeoutException` / `RQ_JOB_TIMEOUT_SECONDS`) is the ha
 
 **Hard kill is a separate path.** When only the task process dies (OOM, `SIGKILL`), RQ runs no failure hook, so the worker's `work_horse_killed_handler` ends the leftover FFmpeg and re-enqueues the job from its checkpoint. Each kill counts toward the crash recovery limit, then the job is `FAILED` with `WORKER_FAILED`. An M4B build that is killed becomes `failed`. When the whole worker dies, the next worker boot re-enqueues its jobs (M11), in submission order.
 
-**Lost queue entries are found while the worker runs.** Every `RECONCILE_INTERVAL_SECONDS` (60 by default, 0 turns it off) one worker compares `status.json` with the Redis queue. A job, chapter retry, or M4B build that nobody runs in two checks in a row is queued again and logged as `job_work_lost`. So a wiped Redis or a dead second worker costs about two minutes instead of a manual restart.
+**Lost queue entries are found while the worker runs.** Every `RECONCILE_INTERVAL_SECONDS` (60 by default, 0 turns it off) one worker compares `status.json` with the Redis queue. A job, chapter retry, or M4B build that nobody runs in two checks in a row is queued again and logged as `job_work_lost`. So a wiped Redis costs about two minutes instead of a manual restart. A second worker that died takes about 90 seconds longer, because RQ first has to miss its heartbeat.
 
 ### Read the logs
 

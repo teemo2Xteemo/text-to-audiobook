@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from collections.abc import Mapping
+from typing import Any
 
 from rq import Queue
 from rq.job import Callback
@@ -88,7 +89,7 @@ class RQJobQueue:
             if keep_running:
                 rq_job_id = f"{rq_job_id}-{uuid.uuid4().hex[:8]}"
             else:
-                existing.delete()
+                self._delete(existing, rq_job_id)
         payload: dict[str, object] = {
             "job_id": rq_job_id,
             "job_timeout": self._job_timeout,
@@ -171,6 +172,20 @@ class RQJobQueue:
             existing = self._fetch(rq_id)
             if existing is None or _job_status(existing) == "queued":
                 continue
+            self._delete(existing, rq_id)
+
+    def _delete(self, existing: Any, rq_id: str) -> None:
+        try:
+            existing.delete()
+        except ValueError:
+            # RQ lets the execution of a dead worker expire, then cannot delete the job
+            # that still lists it. The started entry has to go too: RQ would later report
+            # it as abandoned, and that failure would hit the new run.
+            started = self._queue.started_job_registry
+            for entry in self._queue.connection.zrange(started.key, 0, -1):
+                if started.parse_job_id(entry) == rq_id:
+                    self._queue.connection.zrem(started.key, entry)
+            self._queue.connection.delete(existing.execution_registry.key)
             existing.delete()
 
     def _candidate_ids(self, job_id: str, run_count: int) -> list[str]:
@@ -198,7 +213,8 @@ class RQJobQueue:
             if not callable(getter):
                 continue
             try:
-                ids = getter()
+                # Without the cleanup, which runs the failure hooks of abandoned entries.
+                ids = getter(cleanup=False)
             except Exception:
                 continue
             for rq_id in ids:

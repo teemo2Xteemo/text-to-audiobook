@@ -313,3 +313,37 @@ def test_live_tasks_reports_an_unreachable_queue() -> None:
     with pytest.raises(DomainError) as exc:
         asyncio.run(RQJobQueue(queue, job_timeout=60).live_tasks())
     assert exc.value.error_type is ErrorType.STORAGE_FAILED
+
+
+def test_enqueue_replaces_the_entry_of_a_worker_that_died() -> None:
+    """RQ forgets the execution after about 90 s, and then cannot delete its own entry."""
+    import fakeredis
+    from rq import Queue
+    from rq.executions import Execution
+    from rq.registry import StartedJobRegistry
+
+    from app.domain.jobs import QueueTask
+
+    job_id = "11111111-1111-4111-8111-111111111111"
+    redis = fakeredis.FakeRedis()
+    rq_queue = Queue("jobs", connection=redis)
+    queue = RQJobQueue(rq_queue, job_timeout=60)
+    asyncio.run(queue.enqueue(job_id))
+    [rq_id] = rq_queue.job_ids
+    job = rq_queue.fetch_job(rq_id)
+    assert job is not None
+    redis.lrem(rq_queue.key, 0, rq_id)
+    job.set_status("started")
+    with redis.pipeline() as pipe:
+        execution = Execution.create(job, ttl=60, pipeline=pipe)
+        pipe.execute()
+    started = StartedJobRegistry("jobs", connection=redis)
+    redis.delete(execution.key)
+    redis.zadd(started.key, {execution.composite_key: time.time() - 60})
+
+    asyncio.run(queue.enqueue(job_id))
+
+    assert rq_queue.job_ids == [rq_id]
+    # Left behind, RQ's own cleanup would later report the new run as abandoned.
+    assert redis.zcard(started.key) == 0
+    assert asyncio.run(queue.live_tasks()) == {(QueueTask.PROCESS, job_id)}
