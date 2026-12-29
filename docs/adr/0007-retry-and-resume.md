@@ -23,6 +23,14 @@ A book does not finish inside `RQ_JOB_TIMEOUT_SECONDS`. The worker passes a mono
 
 Checkpoints are an append-only `checkpoint.jsonl` (last-write-wins). Compact rewrites that log when it has duplicate lines and refreshes `checkpoint.json` as a snapshot. The JSON file is not deleted: a rollback to a build that only reads `checkpoint.json` still sees finished chunks from the last compact. Lines appended after that compact live only in the JSONL until the next one. Continuation uses a new RQ id per run (`process-{job_id}-r{run_count}`) because the success callback runs before RQ marks the current id finished. A hard timeout is handled only by the RQ `on_failure` callback; the worker exception handler ignores `JobTimeoutException` so it cannot mark the job failed after a continuation was queued. The 120s gap under the RQ timeout is headroom for an in-flight chunk. One provider call longer than the RQ timeout still takes the hard-timeout path, which re-enqueues when checkpoints grew.
 
+## Addendum (2026-12-29): reconciliation
+
+Boot recovery alone left a job `queued` for ever when Redis lost its data while the worker stayed up. The worker now also starts one child process that compares `status.json` with the RQ queue every `RECONCILE_INTERVAL_SECONDS` (`JobService.reconcile`). A Redis lease lets one worker do it at a time. Work counts as lost when it is not queued, not started by a live worker, and its job is not locked, in two checks in a row. A lost `queued` job does not use a recovery attempt, a lost run does.
+
+An enqueue that fails puts the previous `status.json` back, so a retry can be repeated and a yielded run still asks for its continuation. A failed "Continue with Edge" keeps the Edge pin, because the old audio is already dropped.
+
+- **Alternatives:** a transactional outbox (needs a database), RQ scheduler jobs (they live in the Redis that was lost), a thread in the worker (copied into every fork).
+
 ## Consequences
 
 Need durable chunk status (files + metadata). Testing must include “fail chunk 3, succeed rest.” Long jobs must also be tested for yield, continuation, stall, and legacy checkpoint migration.

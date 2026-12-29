@@ -137,6 +137,8 @@ class Settings(BaseSettings):
     retry_rate_limit_max_attempts: int = Field(default=6, ge=1)
     retry_rate_limit_backoff_seconds: float = Field(default=5.0, ge=0.0)
     max_recovery_attempts: int = Field(default=3, ge=1)
+    # How often a worker looks for jobs whose queue entry was lost. 0 turns that off.
+    reconcile_interval_seconds: int = Field(default=60, ge=0)
     rq_job_timeout_seconds: int = Field(default=1800, ge=1)
     # None: derive a budget strictly below the RQ timeout (timeout - 120, floor 60).
     job_run_budget_seconds: float | None = Field(default=None, gt=0)

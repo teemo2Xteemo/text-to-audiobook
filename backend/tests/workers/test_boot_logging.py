@@ -14,7 +14,7 @@ def test_entry_points_print_app_info_logs(
     entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     logging.getLogger("app").handlers.clear()
-    settings = Settings(_env_file=None, storage_path=tmp_path)
+    settings = Settings(_env_file=None, storage_path=tmp_path, reconcile_interval_seconds=0)
     if entry == "api":
         create_app(settings)
     else:

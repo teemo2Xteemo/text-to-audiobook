@@ -1,5 +1,5 @@
 from app.domain.errors import DomainError, ErrorType
-from app.domain.jobs import Job
+from app.domain.jobs import Job, QueueTask
 from app.domain.languages import LanguageDetection
 from app.infrastructure.fake_audio import FakeAudioProcessor
 from app.providers.translation.fake import FakeTranslationProvider
@@ -59,6 +59,7 @@ class InMemoryQueue:
         self.chapter_job_ids: list[str] = []
         self.chapter_meta: object = None
         self.m4b_job_ids: list[str] = []
+        self.live: set[tuple[QueueTask, str]] = set()
 
     async def enqueue(self, job_id: str, **_kwargs: object) -> None:
         self.job_ids.append(job_id)
@@ -69,6 +70,9 @@ class InMemoryQueue:
 
     async def enqueue_m4b(self, job_id: str) -> None:
         self.m4b_job_ids.append(job_id)
+
+    async def live_tasks(self) -> frozenset[tuple[QueueTask, str]]:
+        return frozenset(self.live)
 
 
 class FailingQueue:

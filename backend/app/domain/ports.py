@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -6,7 +6,7 @@ from app.domain.audio import AudioArtifact, ChapterMark, TTSSettings, Voice
 from app.domain.cache import CacheStats
 from app.domain.chapters import ChapterManifest, ChapterRequest
 from app.domain.errors import DomainError, ErrorType
-from app.domain.jobs import Job, OutputFormat
+from app.domain.jobs import Job, OutputFormat, QueueTask
 from app.domain.languages import LanguageDetection
 from app.domain.m4b import M4bState
 
@@ -95,6 +95,10 @@ class JobQueue(Protocol):
         ...
 
     async def enqueue_m4b(self, job_id: str) -> None: ...
+
+    async def live_tasks(self) -> Set[tuple[QueueTask, str]]:
+        """Every (task, job id) that waits in the queue or that a live worker runs."""
+        ...
 
 
 class SourceTextStorage(Protocol):

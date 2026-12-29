@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -47,6 +47,7 @@ from app.domain.jobs import (
     JobMode,
     JobStatus,
     OutputFormat,
+    QueueTask,
     SrtTiming,
     assert_legal_transition,
     is_terminal,
@@ -519,12 +520,15 @@ class JobService:
     async def _resume_exports(self, job_id: str) -> bool:
         """Work on a finished job that a stopped worker or a lost queue left behind."""
         resumed = await self.resume_chapters(job_id)
-        if self._m4b_state_factory is None:
-            return resumed
-        if self._m4b_store(job_id).load().status is not M4bStatus.BUILDING:
+        if not self._m4b_is_building(job_id):
             return resumed
         await self._queue.enqueue_m4b(job_id)
         return True
+
+    def _m4b_is_building(self, job_id: str) -> bool:
+        if self._m4b_state_factory is None:
+            return False
+        return self._m4b_store(job_id).load().status is M4bStatus.BUILDING
 
     def waiting_chapters(self, job_id: str) -> set[int]:
         requests = self._chapter_requests(job_id)
@@ -917,6 +921,62 @@ class JobService:
             if await self._recover(job, count=job.status is not JobStatus.QUEUED):
                 recovered.append(job.id)
         return recovered
+
+    async def reconcile(self, suspects: Set[str]) -> frozenset[str]:
+        """Queue again the work that Redis or a dead worker lost, while the others keep running.
+
+        Returns the jobs that look lost now, for the next call. Only a job that also
+        looked lost last time is queued: a job is saved a moment before it is queued,
+        and a worker takes it off the queue a moment before it locks it.
+        """
+        live = await self._queue.live_tasks()
+        filesystem = self._filesystem()
+        lost: set[str] = set()
+        for job_id in await filesystem.list_job_ids():
+            try:
+                job = await filesystem.get_job(job_id)
+                tasks = set() if job is None else self._lost_tasks(job, live)
+                if job is None or not tasks:
+                    continue
+                if job_id not in suspects:
+                    lost.add(job_id)
+                    continue
+                logger.warning(
+                    "job_work_lost",
+                    extra={"job_id": job_id, "chunk_id": None, "stage": job.status.value},
+                )
+                await self._requeue_lost(job, tasks)
+            except Exception:
+                logger.exception("job_reconcile_failed", extra={"job_id": job_id, "chunk_id": None})
+        return frozenset(lost)
+
+    def _lost_tasks(self, job: Job, live: Set[tuple[QueueTask, str]]) -> set[QueueTask]:
+        """Work that is stored on disk but that no queue entry or lock holder does."""
+        wanted: set[QueueTask] = set()
+        if not is_terminal(job.status):
+            wanted.add(QueueTask.PROCESS)
+        else:
+            if self.waiting_chapters(job.id):
+                wanted.add(QueueTask.CHAPTERS)
+            if self._m4b_is_building(job.id):
+                wanted.add(QueueTask.M4B)
+        lost = {task for task in wanted if (task, job.id) not in live}
+        # The M4B build has its own lock and checks it itself.
+        if lost - {QueueTask.M4B} and self._is_job_locked(job.id):
+            lost &= {QueueTask.M4B}
+        return lost
+
+    async def _requeue_lost(self, job: Job, tasks: Set[QueueTask]) -> None:
+        if QueueTask.CHAPTERS in tasks:
+            await self.enqueue_chapters(job.id)
+        if QueueTask.M4B in tasks:
+            await self._queue.enqueue_m4b(job.id)
+        if QueueTask.PROCESS not in tasks:
+            return
+        if job.continue_requested:
+            await self.continue_if_requested(job.id)
+        else:
+            await self._recover(job, count=job.status is not JobStatus.QUEUED)
 
     async def recover_killed(self, job_id: str) -> None:
         """Run a job again after the process that ran it was killed.

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 import uuid
 from collections.abc import Mapping
 
@@ -8,6 +10,7 @@ from rq import Queue
 from rq.job import Callback
 
 from app.domain.errors import DomainError, ErrorType
+from app.domain.jobs import QueueTask
 
 RQ_PROCESS_JOB = "app.workers.process_job"
 RQ_PROCESS_CHAPTERS = "app.workers.process_chapters"
@@ -24,6 +27,12 @@ _REGISTRIES = (
     "finished_job_registry",
     "deferred_job_registry",
     "scheduled_job_registry",
+)
+
+
+# ``process-{job}-r{run}``, ``chapters-{job}-{hex}``, ``m4b-{job}-{hex}``; job ids are UUIDs.
+_TASK_ID = re.compile(
+    r"(process|chapters|m4b)-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:-|$)"
 )
 
 
@@ -105,6 +114,26 @@ class RQJobQueue:
 
     async def enqueue_m4b(self, job_id: str) -> None:
         await self._enqueue_task(RQ_BUILD_M4B, job_id, "m4b", self._m4b_timeout, RQ_ON_M4B_FAILURE)
+
+    async def live_tasks(self) -> frozenset[tuple[QueueTask, str]]:
+        try:
+            return await asyncio.to_thread(self._live_tasks_sync)
+        except Exception as exc:
+            raise DomainError(ErrorType.STORAGE_FAILED, "failed to read the job queue") from exc
+
+    def _live_tasks_sync(self) -> frozenset[tuple[QueueTask, str]]:
+        rq_ids = [
+            *self._queue.job_ids,
+            *self._queue.deferred_job_registry.get_job_ids(cleanup=False),
+            *self._queue.scheduled_job_registry.get_job_ids(cleanup=False),
+        ]
+        # A worker keeps extending the score of its entry, so an old score is a dead
+        # worker. ``get_job_ids`` would hide that, or fail the job while cleaning up.
+        started = self._queue.started_job_registry
+        running = self._queue.connection.zrangebyscore(started.key, time.time(), "+inf")
+        rq_ids.extend(started.parse_job_id(entry) for entry in running)
+        matches = (_TASK_ID.match(str(rq_id)) for rq_id in rq_ids)
+        return frozenset((QueueTask(m.group(1)), m.group(2)) for m in matches if m is not None)
 
     async def _enqueue_task(
         self,

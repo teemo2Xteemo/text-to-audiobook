@@ -4,6 +4,12 @@
 services:
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+    # Keep the job queue across a Redis restart. The worker finds lost jobs again
+    # either way (RECONCILE_INTERVAL_SECONDS), only later.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:
@@ -13,6 +19,7 @@ services:
       retries: 5
 
   api:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -94,6 +101,7 @@ services:
       start_period: 10s
 
   worker:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile.worker
@@ -128,6 +136,7 @@ services:
       RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-3}
       RETRY_BACKOFF_SECONDS: ${RETRY_BACKOFF_SECONDS:-1}
       MAX_RECOVERY_ATTEMPTS: ${MAX_RECOVERY_ATTEMPTS:-3}
+      RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-60}
       RQ_JOB_TIMEOUT_SECONDS: ${RQ_JOB_TIMEOUT_SECONDS:-1800}
       M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}
       JOB_RUN_BUDGET_SECONDS: ${JOB_RUN_BUDGET_SECONDS:-}
@@ -186,6 +195,7 @@ services:
       start_period: 10s
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -235,5 +245,6 @@ services:
       start_period: 180s
 
 volumes:
+  redis-data:
   huggingface-cache:
   vieneu-models:
