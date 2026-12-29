@@ -44,7 +44,7 @@ def record_chapter_error(
     if record.status is ChapterStatus.READY:
         record.error_type = error_type.value
         record.message = message
-        record.error_stage = stage
+        record.error_stage = stage or record.error_stage
     else:
         record.fail(error_type.value, message, stage=stage or record.error_stage)
     store.save(manifest)

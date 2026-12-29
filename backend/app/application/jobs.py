@@ -18,6 +18,7 @@ from app.application.m4b_export import book_title, m4b_path
 from app.application.pipeline.chapter_retry import (
     failed_chapters_summary,
     is_failed_chapters_message,
+    record_chapter_error,
 )
 from app.application.pipeline.checkpoint import CheckpointStore
 from app.application.pipeline.edge_fallback import (
@@ -66,6 +67,8 @@ from app.domain.subtitles import SUBTITLE_FORMATS, DocumentFormat
 from app.domain.translation_profile import TranslationProfile
 
 logger = logging.getLogger(__name__)
+# Crashes in a row that left the chapter requests exactly as they were.
+_MAX_STUCK_CHAPTER_RUNS = 3
 
 
 @dataclass(frozen=True)
@@ -456,7 +459,8 @@ class JobService:
         """Accept a retry of one chapter. The job keeps its status while that runs.
 
         ``force`` reads a ready chapter again. Its current audio stays available
-        until the new file is complete.
+        until the new file is complete. Without it, a ready chapter whose merge
+        failed is only merged into the book again.
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
@@ -468,7 +472,7 @@ class JobService:
             raise DomainError(ErrorType.INVALID_INPUT, "chapter not found")
         if not is_terminal(job.status):
             raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
-        if record.status is ChapterStatus.READY and not force:
+        if record.status is ChapterStatus.READY and not force and not record.merge_failed:
             raise DomainError(ErrorType.INVALID_INPUT, "chapter is already ready")
         # A second click keeps the request that may already be running.
         if ordinal not in {item.ordinal for item in requests.list()}:
@@ -491,6 +495,35 @@ class JobService:
             return False
         await self.enqueue_chapters(job_id)
         return True
+
+    async def continue_chapters(self, job_id: str, meta: Mapping[str, object]) -> None:
+        """Queue the waiting retries again after a run crashed, a bounded number of times.
+
+        A run counts itself on the request before it works. If the requests look the
+        same as after the previous crash, that count could not be written either.
+        """
+        store = self._chapter_requests(job_id)
+        waiting = [] if store is None else store.list()
+        if store is None or not waiting:
+            return
+        state = ",".join(f"{item.ordinal}:{item.stalled_runs}" for item in waiting)
+        stuck = int(str(meta.get("stuck") or 0)) + 1 if meta.get("state") == state else 0
+        if stuck < _MAX_STUCK_CHAPTER_RUNS:
+            await self._queue.enqueue_chapters(job_id, meta={"state": state, "stuck": stuck})
+            return
+        logger.error("chapter_retry_given_up", extra={"job_id": job_id, "chunk_id": None})
+        manifests = self._chapter_manifest_factory
+        for request in waiting:
+            store.remove(request.ordinal)
+            if manifests is None:
+                continue
+            with suppress(DomainError):  # The disk may still be full.
+                record_chapter_error(
+                    manifests(self._job_directory(job_id)),
+                    request.ordinal,
+                    ErrorType.WORKER_FAILED,
+                    "the worker could not start this chapter",
+                )
 
     async def _resume_exports(self, job_id: str) -> bool:
         """Work on a finished job that a stopped worker or a lost queue left behind."""

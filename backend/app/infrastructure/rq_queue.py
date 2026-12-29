@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Mapping
 
 from rq import Queue
 from rq.job import Callback
@@ -89,23 +90,39 @@ class RQJobQueue:
             payload["result_ttl"] = self._result_ttl
         self._queue.enqueue(RQ_PROCESS_JOB, job_id, **payload)
 
-    async def enqueue_chapters(self, job_id: str) -> None:
+    async def enqueue_chapters(
+        self, job_id: str, *, meta: Mapping[str, object] | None = None
+    ) -> None:
         """Extra entries are harmless: a run with no waiting request ends at once."""
         await self._enqueue_task(
-            RQ_PROCESS_CHAPTERS, job_id, "chapters", self._job_timeout, RQ_ON_CHAPTERS_FAILURE
+            RQ_PROCESS_CHAPTERS,
+            job_id,
+            "chapters",
+            self._job_timeout,
+            RQ_ON_CHAPTERS_FAILURE,
+            meta=meta,
         )
 
     async def enqueue_m4b(self, job_id: str) -> None:
         await self._enqueue_task(RQ_BUILD_M4B, job_id, "m4b", self._m4b_timeout, RQ_ON_M4B_FAILURE)
 
     async def _enqueue_task(
-        self, task: str, job_id: str, prefix: str, timeout: int, on_failure: str
+        self,
+        task: str,
+        job_id: str,
+        prefix: str,
+        timeout: int,
+        on_failure: str,
+        *,
+        meta: Mapping[str, object] | None = None,
     ) -> None:
         payload: dict[str, object] = {
             "job_id": f"{prefix}-{job_id}-{uuid.uuid4().hex[:8]}",
             "job_timeout": timeout,
             "on_failure": Callback(on_failure),
         }
+        if meta:
+            payload["meta"] = dict(meta)
         if self._result_ttl is not None:
             payload["result_ttl"] = self._result_ttl
         try:

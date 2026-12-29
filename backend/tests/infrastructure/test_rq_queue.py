@@ -256,3 +256,10 @@ def test_enqueue_chapters_has_its_own_task_and_failure_hook() -> None:
         module_path, name = path.rsplit(".", 1)
         assert callable(getattr(import_module(module_path), name))
     assert on_failure.name == RQ_ON_CHAPTERS_FAILURE
+
+
+def test_chapter_task_carries_its_crash_count() -> None:
+    queue = _CaptureQueue()
+    meta = {"state": "2:0", "stuck": 1}
+    asyncio.run(RQJobQueue(queue, job_timeout=1800).enqueue_chapters("a", meta=meta))
+    assert queue.kwargs["meta"] == meta

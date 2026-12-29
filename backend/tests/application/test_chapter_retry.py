@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from app.infrastructure.chapter_requests_fs import FilesystemChapterRequests
 from app.infrastructure.checkpoint_fs import CheckpointFilesystem
 from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.job_store import DualWriteJobStore
-from app.workers import chapter_runner, runner
+from app.workers import chapter_runner, rq_failure, runner
 from tests.application.test_chapter_failure import _FailingTranslation, _FailingTTS, _story
 from tests.application.test_pipeline import _job, _orchestrator, _pipeline_cache
 from tests.fakes import InMemoryJobStore, InMemoryQueue
@@ -337,3 +338,85 @@ def test_a_chapter_that_keeps_killing_the_worker_is_given_up(
     record = world.chapter(2)
     assert record.status.value == "failed"
     assert record.error_type == ErrorType.WORKER_FAILED.value
+
+
+def _crash_until_quiet(world: _World, monkeypatch: pytest.MonkeyPatch, limit: int = 20) -> int:
+    """Run the task the way RQ does: a crash calls the failure hook with that task's meta."""
+    monkeypatch.setattr(rq_failure, "Settings", lambda: None)
+    monkeypatch.setattr(rq_failure, "build_job_service", lambda _s: world.service)
+    for runs in range(1, limit + 1):
+        queued = len(world.queue.chapter_job_ids)
+        task = SimpleNamespace(args=(_ID,), kwargs={}, meta=world.queue.chapter_meta)
+        try:
+            world.work()
+        except (DomainError, _Killed) as exc:
+            rq_failure.handle_chapters_failure(task, None, type(exc), exc, None)
+        if len(world.queue.chapter_job_ids) == queued:
+            return runs
+    return limit
+
+
+def test_a_run_that_cannot_count_itself_is_not_queued_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _World(tmp_path, monkeypatch, _narrate(), tts=_CountedTTS(tmp_path, "Bravo"))
+    world.start(_narrate(), _story(3))
+    world.retry(2)
+
+    def _full(*_args: object) -> None:
+        raise DomainError(ErrorType.STORAGE_FAILED, "failed to save chapter retry")
+
+    monkeypatch.setattr(FilesystemChapterRequests, "save", _full)
+    assert _crash_until_quiet(world, monkeypatch) <= 5
+    assert world.waiting() == []
+    assert world.chapter(2).error_type == ErrorType.WORKER_FAILED.value
+
+
+def test_a_deadly_chapter_does_not_use_up_the_attempts_of_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Kill(_CountedTTS):
+        async def synthesize(self, text, language, voice, settings):  # type: ignore[no-untyped-def]
+            if "Bravo" in text:
+                raise _Killed
+            return await super().synthesize(text, language, voice, settings)
+
+    tts = _CountedTTS(tmp_path, "Bravo")
+    world = _World(tmp_path, monkeypatch, _narrate(), tts=tts)
+    world.start(_narrate(), _story(3))
+    tts.__class__ = _Kill
+    world.retry(2)
+    world.retry(3, force=True)
+    assert _crash_until_quiet(world, monkeypatch) < 20
+    assert world.waiting() == []
+    assert world.chapter(2).status.value == "failed"
+    assert world.chapter(3).generation == 2
+
+
+def test_a_failed_merge_is_retried_without_reading_the_chapter_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tts = _CountedTTS(tmp_path)
+    world = _World(tmp_path, monkeypatch, _narrate(), tts=tts)
+    world.start(_narrate(), _story(2))
+    real = PipelineOrchestrator._merge
+
+    async def _broken(*_args: object) -> None:
+        raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "audio merge failed")
+
+    monkeypatch.setattr(PipelineOrchestrator, "_merge", _broken)
+    world.retry(1, force=True)
+    world.work()
+    assert world.chapter(1).status.value == "ready"
+    assert world.chapter(1).merge_failed
+    calls = len(tts.calls)
+
+    monkeypatch.setattr(PipelineOrchestrator, "_merge", real)
+    world.retry(1)
+    world.work()
+    assert len(tts.calls) == calls
+    assert world.chapter(1).generation == 2
+    assert not world.chapter(1).merge_failed
+    assert world.chapter(1).error_type is None
+    files = [(world.workspace / f"chapters/000{n}.mp3").read_bytes() for n in (1, 2)]
+    assert (world.workspace / "output.mp3").read_bytes() == b"".join(files)

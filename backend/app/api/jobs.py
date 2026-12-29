@@ -582,6 +582,7 @@ def _chapter_items(
                 tts_engine=record.tts_engine,
                 note=record.note,
                 generation=record.generation,
+                merge_failed=record.merge_failed,
             )
         )
     return items

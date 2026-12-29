@@ -27,13 +27,17 @@ def handle_rq_failure(
 def handle_chapters_failure(
     job: Any, connection: Any, exc_type: Any, exc_value: Any, traceback: Any
 ) -> None:
-    """A chapter run was killed. Its requests are still on disk, so run them again."""
+    """A chapter run was killed. Its requests are still on disk, so run them again.
+
+    The task's ``meta`` counts the runs that changed nothing, because the disk
+    itself may be what fails.
+    """
     del connection, exc_type, exc_value, traceback
     job_id = _domain_job_id(job)
     if not job_id:
         return
     try:
-        asyncio.run(build_job_service(Settings()).resume_chapters(job_id))
+        asyncio.run(build_job_service(Settings()).continue_chapters(job_id, _meta(job)))
     except Exception:
         logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
 
@@ -94,6 +98,11 @@ async def _mark(
         return
     error_type, message = _map_error(exc_type, exc_value, settings.rq_job_timeout_seconds)
     await service.mark_failed(job_id, error_type, message)
+
+
+def _meta(job: Any) -> dict[str, object]:
+    meta = getattr(job, "meta", None)
+    return dict(meta) if isinstance(meta, dict) else {}
 
 
 def _rq_job_id(job: Any) -> str | None:

@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -87,7 +87,11 @@ class JobQueue(Protocol):
         keep_running: bool = False,
     ) -> None: ...
 
-    async def enqueue_chapters(self, job_id: str) -> None: ...
+    async def enqueue_chapters(
+        self, job_id: str, *, meta: Mapping[str, object] | None = None
+    ) -> None:
+        """``meta`` comes back with the task when it fails."""
+        ...
 
     async def enqueue_m4b(self, job_id: str) -> None: ...
 

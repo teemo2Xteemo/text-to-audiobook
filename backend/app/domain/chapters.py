@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from app.domain.jobs import JobStatus
+
 _CONTROL = re.compile(r"[\x00-\x1f]")
 _RESERVED_CHARS = re.compile(r'[\\/:*?"<>|]')
 _WINDOWS_RESERVED = {
@@ -111,6 +113,11 @@ class ChapterRecord:
         self.error_type = error_type
         self.message = message
         self.error_stage = stage
+
+    @property
+    def merge_failed(self) -> bool:
+        """The new audio is ready, but the merged book still has the old one."""
+        return self.status is ChapterStatus.READY and self.error_stage == JobStatus.MERGING.value
 
     def clear_error(self) -> None:
         self.error_type = None

@@ -220,7 +220,12 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
               const href = chapterSrc(item, true);
               const playHref = chapterSrc(item, false);
               const canRetry = ended && item.status !== "generating";
-              const again = item.status === "ready";
+              const again = item.status === "ready" && !item.merge_failed;
+              const retryLabel = again
+                ? "Regenerate"
+                : item.merge_failed
+                  ? "Retry merge"
+                  : "Retry";
               return (
                 <tr key={item.ordinal}>
                   <td>{String(item.ordinal).padStart(4, "0")}</td>
@@ -254,7 +259,7 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
                         <button
                           type="button"
                           className="btn-download"
-                          aria-label={`${again ? "Regenerate" : "Retry"} chapter ${item.ordinal}`}
+                          aria-label={`${retryLabel} chapter ${item.ordinal}`}
                           onClick={() =>
                             void runRetry(
                               () => retryChapter(job.job_id, item.ordinal, { force: again }),
@@ -262,7 +267,7 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
                             )
                           }
                         >
-                          {again ? "Regenerate" : "Retry"}
+                          {retryLabel}
                         </button>
                       ) : null}
                     </div>

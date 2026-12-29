@@ -57,13 +57,15 @@ class InMemoryQueue:
     def __init__(self) -> None:
         self.job_ids: list[str] = []
         self.chapter_job_ids: list[str] = []
+        self.chapter_meta: object = None
         self.m4b_job_ids: list[str] = []
 
     async def enqueue(self, job_id: str, **_kwargs: object) -> None:
         self.job_ids.append(job_id)
 
-    async def enqueue_chapters(self, job_id: str) -> None:
+    async def enqueue_chapters(self, job_id: str, *, meta: object = None) -> None:
         self.chapter_job_ids.append(job_id)
+        self.chapter_meta = meta
 
     async def enqueue_m4b(self, job_id: str) -> None:
         self.m4b_job_ids.append(job_id)

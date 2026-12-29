@@ -268,6 +268,8 @@ class ChapterListItem(BaseModel):
     note: str | None = None
     # Goes up each time a ready chapter is read again, so a client can drop cached audio.
     generation: int = 1
+    # The new audio is ready but not in the merged book. A retry without force merges it.
+    merge_failed: bool = False
 
 
 class ChapterListResponse(BaseModel):

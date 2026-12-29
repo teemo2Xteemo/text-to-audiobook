@@ -122,6 +122,8 @@ export type ChapterListItem = {
   note?: string | null;
   /** Goes up each time a ready chapter is read again. */
   generation?: number;
+  /** The new audio is ready but the merged audiobook still has the old one. */
+  merge_failed?: boolean;
 };
 
 export type M4bState = {

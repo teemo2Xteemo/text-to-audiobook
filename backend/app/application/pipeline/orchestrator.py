@@ -333,9 +333,10 @@ class PipelineOrchestrator:
         record = None if manifest is None else manifest.by_ordinal(request.ordinal)
         if manifest is None or store is None or record is None:
             return ChapterRun.FAILED
-        if record.status is ChapterStatus.READY and not request.force:
+        only_merge = record.merge_failed and not request.force
+        if record.status is ChapterStatus.READY and not request.force and not only_merge:
             return ChapterRun.READY
-        stage = JobStatus.TRANSLATING
+        stage = JobStatus.MERGING if only_merge else JobStatus.TRANSLATING
         self._single_chapter = True
         try:
             chunks = load_narrate_plan(workspace)
@@ -344,6 +345,9 @@ class PipelineOrchestrator:
             owned = [
                 chunk for chunk in chunks if record.chunk_first <= chunk.index <= record.chunk_last
             ]
+            if only_merge:
+                await self._merge_replaced(job, chunks, workspace, checkpoints, manifest, store)
+                return ChapterRun.READY
             if request.force:
                 self._uncached_chunk_ids = frozenset(chunk.id for chunk in owned)
                 if not request.started:
@@ -371,8 +375,7 @@ class PipelineOrchestrator:
                 job, record, owned, manifest, store, workspace, checkpoints, force=request.force
             )
             stage = JobStatus.MERGING
-            if job.status is JobStatus.COMPLETED:
-                await self._merge(job, chunks, workspace, checkpoints)
+            await self._merge_replaced(job, chunks, workspace, checkpoints, manifest, store)
             return ChapterRun.READY
         except _BudgetYield:
             if checkpoints.entry_count() > self._run_baseline:
@@ -405,6 +408,25 @@ class PipelineOrchestrator:
             },
         )
         return ChapterRun.FAILED
+
+    async def _merge_replaced(
+        self,
+        job: Job,
+        chunks: list[Chunk],
+        workspace: Path,
+        checkpoints: CheckpointStore,
+        manifest: ChapterManifest,
+        store: ChapterManifestStore,
+    ) -> None:
+        """Merge a completed book again. The merge takes in every replaced chapter."""
+        if job.status is not JobStatus.COMPLETED:
+            return
+        await self._merge(job, chunks, workspace, checkpoints)
+        outdated = [item for item in manifest.chapters if item.merge_failed]
+        for item in outdated:
+            item.clear_error()
+        if outdated:
+            store.save(manifest)
 
     async def _replace_chapter(
         self,

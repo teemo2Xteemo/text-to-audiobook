@@ -196,6 +196,16 @@ describe("ChapterList", () => {
       });
     });
 
+    it("only merges again when the new chapter did not reach the audiobook", async () => {
+      const user = userEvent.setup();
+      const posts = stubChapters([
+        page({ ...chapters.items[0], ordinal: 2, merge_failed: true, message: "audio merge failed" }),
+      ]);
+      render(<ChapterList job={failedJob()} />);
+      await user.click(await screen.findByRole("button", { name: "Retry merge chapter 2" }));
+      expect(posts[0].body).toEqual({ force: false, stages: ["tts"] });
+    });
+
     it("retries every unfinished chapter through the job", async () => {
       const user = userEvent.setup();
       const onChaptersChanged = vi.fn();
