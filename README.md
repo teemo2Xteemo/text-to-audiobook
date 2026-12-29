@@ -86,6 +86,20 @@ Change `MAX_UPLOAD_BYTES` in `.env` and restart the API to raise or lower the li
 
 Default providers are `fake` / `fake` so a clean clone boots **offline**. `VITE_*` values are baked into the frontend image; after changing them, run `docker compose up --build` again.
 
+### Disk use and cleanup
+
+When a job completes and its final audio and chapter files check out, the worker deletes that job's `audio/chunk-*` files. The outputs, chapter files, chunk text, manifest, and checkpoints stay. A failed job, or one with an unfinished chapter, keeps its chunk audio for Retry. `PRUNE_CHUNK_AUDIO=false` turns this off. Jobs that completed before this version are not touched.
+
+Translations and voice audio, including voice previews, are also kept in `storage/cache` and shared between jobs. Cleanup removes entries unused for `CACHE_TTL_DAYS` (default 14), then the least recently used ones until the cache is under `CACHE_MAX_BYTES` (default 10 GiB). `0` turns that limit off. It runs when the worker starts, after a job, and after a new voice preview, at most every 15 minutes, so the cache can pass the quota for a while. A removed entry only means that text is translated or voiced again if a later job needs it, which can cost provider calls.
+
+Redis holds each entry's size and last use. If Redis loses them, the next check rebuilds the list from the files and uses their write time as last use. To clean up now:
+
+```bash
+docker compose exec -u app worker python -m app.workers.cache_cleanup
+```
+
+`GET http://127.0.0.1:8000/health/cache` returns the number of files, total size, limits, and hits and misses. It is on the API port only, not on port 8080.
+
 ### Offline smoke (fakes)
 
 1. `cp .env.example .env` and `docker compose up --build` (leave `TRANSLATION_PROVIDER=fake`, `TTS_PROVIDER=fake`).

@@ -17,6 +17,16 @@ Use a stable hash of a canonical serialization (sorted keys). Store blobs next t
 
 A cache hit must still respect job ownership (do not serve another user’s file via a guessed hash if jobs become multi-user).
 
+## Retention (2026-12, issue #32)
+
+Blobs stay on the filesystem. Redis holds `cache:meta:{operation}:{sha256}` (size, created, last access, hits), the sorted set `cache:lru:{operation}`, and `cache:stats`. The worker expires entries by last use (`CACHE_TTL_DAYS`), then evicts least recently used ones over `CACHE_MAX_BYTES`, across all operations together.
+
+- **Trigger:** at worker start, after a job, and after a voice preview that added a clip, at most every 15 minutes. Nothing else grows the cache, so no scheduler is needed. The quota can be exceeded between checks.
+- **Reconciliation:** every cleanup compares Redis with the disk. The disk decides what exists. A file Redis does not know is indexed by its modification time, not deleted. A Redis entry with no file is dropped.
+- **Redis down:** lookups and writes still work on files, and cleanup is skipped.
+
+A cached blob can disappear at any time, so callers must treat every lookup as a possible miss.
+
 ## Consequences
 
 Changing speed or voice correctly misses cache. Agents must update the key helper when a setting becomes audible.

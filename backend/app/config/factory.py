@@ -27,6 +27,8 @@ from app.domain.ports import (
 from app.domain.retry import RetryPolicy
 from app.domain.translation_profile import TranslationProfile
 from app.infrastructure.artifact_cache_fs import FilesystemArtifactCache
+from app.infrastructure.artifact_cache_index import IndexedArtifactCache, RedisCacheIndex
+from app.infrastructure.artifact_cache_retention import CacheRetention
 from app.infrastructure.chapter_manifest_fs import FilesystemChapterManifest
 from app.infrastructure.checkpoint_fs import CheckpointFilesystem
 from app.infrastructure.fake_audio import FakeAudioProcessor
@@ -39,6 +41,8 @@ from app.providers.translation.fake import FakeTranslationProvider
 from app.providers.tts.fake import FakeTTSProvider
 
 logger = logging.getLogger(__name__)
+
+_DAY_SECONDS = 86_400
 
 
 class ProviderConfigurationError(ValueError):
@@ -421,6 +425,7 @@ def build_orchestrator(
         chapter_pause_ms=settings.narrate_chapter_pause_ms,
         max_stalled_runs=settings.max_stalled_runs,
         max_job_runs=settings.max_job_runs,
+        prune_chunk_audio=settings.prune_chunk_audio,
         # Built only for jobs that opted in, so a missing LLM key never fails other jobs.
         text_normalizer=(
             build_text_normalizer(normalizer_settings) if normalizer_settings is not None else None
@@ -618,10 +623,46 @@ def build_text_normalizer(settings: Settings) -> TextNormalizer | None:
 def build_artifact_cache(
     settings: Settings, *, normalizer_settings: Settings | None = None
 ) -> PipelineArtifactCache:
+    blobs = FilesystemArtifactCache(_cache_root(settings))
     return PipelineArtifactCache(
-        FilesystemArtifactCache(settings.storage_path / "cache"),
+        IndexedArtifactCache(blobs, build_cache_index(settings)),
         cache_identity_from_settings(settings, normalizer_settings=normalizer_settings),
     )
+
+
+def build_cache_index(settings: Settings) -> RedisCacheIndex:
+    # Short timeouts: the index is optional, so a stuck Redis must not hold up a chunk.
+    client = Redis.from_url(
+        str(settings.redis_url),
+        decode_responses=True,
+        socket_connect_timeout=2,
+        socket_timeout=5,
+    )
+    return RedisCacheIndex(client, ttl_seconds=settings.cache_ttl_days * _DAY_SECONDS)
+
+
+def build_cache_retention(settings: Settings) -> CacheRetention:
+    return CacheRetention(
+        _cache_root(settings),
+        build_cache_index(settings),
+        ttl_seconds=settings.cache_ttl_days * _DAY_SECONDS,
+        max_bytes=settings.cache_max_bytes,
+    )
+
+
+def clean_cache_if_due(settings: Settings) -> None:
+    """Call after work that can grow the cache, so no scheduler is needed.
+
+    That work is already done and stored. Nothing here may turn it into a failure.
+    """
+    try:
+        build_cache_retention(settings).run_if_due()
+    except Exception:
+        logger.exception("cache_cleanup_failed", extra={"job_id": None, "chunk_id": None})
+
+
+def _cache_root(settings: Settings) -> Path:
+    return settings.storage_path / "cache"
 
 
 def translation_pin_from_settings(settings: Settings) -> tuple[str, str]:
