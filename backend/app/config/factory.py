@@ -28,6 +28,7 @@ from app.domain.retry import RetryPolicy
 from app.domain.translation_profile import TranslationProfile
 from app.infrastructure.artifact_cache_fs import FilesystemArtifactCache
 from app.infrastructure.chapter_manifest_fs import FilesystemChapterManifest
+from app.infrastructure.chapter_requests_fs import FilesystemChapterRequests
 from app.infrastructure.checkpoint_fs import CheckpointFilesystem
 from app.infrastructure.fake_audio import FakeAudioProcessor
 from app.infrastructure.ffmpeg_audio import FFmpegAudioProcessor
@@ -100,6 +101,7 @@ def build_job_service(settings: Settings) -> JobService:
         language_confirm_threshold=settings.language_confirm_threshold,
         text_normalization_available=settings.text_normalization_enabled,
         chapter_manifest_factory=FilesystemChapterManifest,
+        chapter_requests_factory=FilesystemChapterRequests,
         fallback_engine=settings.tts_fallback_engine,
         fallback_scope=settings.tts_fallback_scope,
         checkpoint_storage_factory=CheckpointFilesystem,
@@ -421,6 +423,7 @@ def build_orchestrator(
         chapter_pause_ms=settings.narrate_chapter_pause_ms,
         max_stalled_runs=settings.max_stalled_runs,
         max_job_runs=settings.max_job_runs,
+        continue_past_failed_chapters=settings.chapter_failure_mode == "continue",
         # Built only for jobs that opted in, so a missing LLM key never fails other jobs.
         text_normalizer=(
             build_text_normalizer(normalizer_settings) if normalizer_settings is not None else None

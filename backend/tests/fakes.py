@@ -56,9 +56,13 @@ class InMemorySourceStorage:
 class InMemoryQueue:
     def __init__(self) -> None:
         self.job_ids: list[str] = []
+        self.chapter_job_ids: list[str] = []
 
     async def enqueue(self, job_id: str, **_kwargs: object) -> None:
         self.job_ids.append(job_id)
+
+    async def enqueue_chapters(self, job_id: str) -> None:
+        self.chapter_job_ids.append(job_id)
 
 
 class FailingQueue:

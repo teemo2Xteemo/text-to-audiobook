@@ -11,6 +11,7 @@ from rq.timeouts import JobTimeoutException
 from app.config.factory import ProviderConfigurationError, build_job_service
 from app.config.settings import Settings
 from app.domain.errors import DomainError, ErrorType
+from app.infrastructure.rq_queue import RQ_PROCESS_JOB
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,20 @@ def handle_rq_failure(
     _apply(job, exc_type, exc_value)
 
 
+def handle_chapters_failure(
+    job: Any, connection: Any, exc_type: Any, exc_value: Any, traceback: Any
+) -> None:
+    """A chapter run was killed. Its requests are still on disk, so run them again."""
+    del connection, exc_type, exc_value, traceback
+    job_id = _domain_job_id(job)
+    if not job_id:
+        return
+    try:
+        asyncio.run(build_job_service(Settings()).resume_chapters(job_id))
+    except Exception:
+        logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
+
+
 def handle_worker_exception(job: Any, exc_type: Any, exc_value: Any, traceback: Any) -> None:
     """RQ ``exception_handlers`` omit the connection argument used by ``on_failure``.
 
@@ -31,6 +46,8 @@ def handle_worker_exception(job: Any, exc_type: Any, exc_value: Any, traceback: 
     a no-op here. If that callback raised before it saved, this call still
     continues or fails the job.
     """
+    if str(getattr(job, "func_name", RQ_PROCESS_JOB)) != RQ_PROCESS_JOB:
+        return  # Other tasks report through their own ``on_failure``.
     handle_rq_failure(job, None, exc_type, exc_value, traceback)
 
 

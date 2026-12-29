@@ -238,3 +238,21 @@ def test_rq_queue_enqueue_cleans_started_job_registry_with_fakeredis() -> None:
     new_job = queue.fetch_job(fresh_id)
     assert new_job is not None
     assert new_job.get_status() == "queued"
+
+
+def test_enqueue_chapters_has_its_own_task_and_failure_hook() -> None:
+    from app.infrastructure.rq_queue import RQ_ON_CHAPTERS_FAILURE, RQ_PROCESS_CHAPTERS
+
+    queue = _CaptureQueue()
+    job_id = "11111111-1111-1111-1111-111111111111"
+    asyncio.run(RQJobQueue(queue, job_timeout=1800).enqueue_chapters(job_id))
+    assert queue.args == (RQ_PROCESS_CHAPTERS, job_id)
+    assert queue.kwargs["job_timeout"] == 1800
+    # A whole-job enqueue deletes ids that start with "process-<job id>".
+    assert not str(queue.kwargs["job_id"]).startswith("process-")
+    on_failure = queue.kwargs["on_failure"]
+    assert isinstance(on_failure, Callback)
+    for path in (RQ_PROCESS_CHAPTERS, RQ_ON_CHAPTERS_FAILURE):
+        module_path, name = path.rsplit(".", 1)
+        assert callable(getattr(import_module(module_path), name))
+    assert on_failure.name == RQ_ON_CHAPTERS_FAILURE

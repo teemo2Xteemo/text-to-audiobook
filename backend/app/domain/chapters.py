@@ -103,7 +103,7 @@ class ChapterRecord:
         self.status = status
         self.updated_at = _now()
 
-    def fail(self, error_type: str, message: str, *, stage: str) -> None:
+    def fail(self, error_type: str, message: str, *, stage: str | None) -> None:
         if self.status in {ChapterStatus.PENDING, ChapterStatus.READY}:
             self.mark(ChapterStatus.GENERATING)
         if self.status is not ChapterStatus.FAILED:
@@ -253,4 +253,41 @@ class ChapterManifest:
             chapter_aware=bool(chunking.get("chapter_aware", True)),
             detector=str(chunking.get("detector") or ""),
             chapters=chapters,
+        )
+
+
+@dataclass(frozen=True)
+class ChapterRequest:
+    """One accepted retry or regenerate. It lives on disk until the chapter settles."""
+
+    ordinal: int
+    # Read the chapter again although it is ready. Finished chunks are not reused.
+    force: bool = False
+    # Translate again as well. Only with ``force``.
+    retranslate: bool = False
+    # A run already dropped the old chunk audio, so the next run continues.
+    started: bool = False
+    # Runs since the last new checkpoint. A worker that keeps dying stops here.
+    stalled_runs: int = 0
+    requested_at: str = field(default_factory=_now)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ordinal": self.ordinal,
+            "force": self.force,
+            "retranslate": self.retranslate,
+            "started": self.started,
+            "stalled_runs": self.stalled_runs,
+            "requested_at": self.requested_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> ChapterRequest:
+        return cls(
+            ordinal=int(data["ordinal"]),  # type: ignore[call-overload]
+            force=data.get("force") is True,
+            retranslate=data.get("retranslate") is True,
+            started=data.get("started") is True,
+            stalled_runs=int(data.get("stalled_runs") or 0),  # type: ignore[call-overload]
+            requested_at=str(data.get("requested_at") or ""),
         )

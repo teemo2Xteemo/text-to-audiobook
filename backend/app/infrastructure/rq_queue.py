@@ -9,6 +9,8 @@ from rq.job import Callback
 from app.domain.errors import DomainError, ErrorType
 
 RQ_PROCESS_JOB = "app.workers.process_job"
+RQ_PROCESS_CHAPTERS = "app.workers.process_chapters"
+RQ_ON_CHAPTERS_FAILURE = "app.workers.rq_failure.handle_chapters_failure"
 RQ_ON_FAILURE = "app.workers.rq_failure.handle_rq_failure"
 RQ_ON_SUCCESS = "app.workers.rq_continue.handle_rq_success"
 RQ_QUEUE_NAME = "jobs"
@@ -76,6 +78,20 @@ class RQJobQueue:
         if self._result_ttl is not None:
             payload["result_ttl"] = self._result_ttl
         self._queue.enqueue(RQ_PROCESS_JOB, job_id, **payload)
+
+    async def enqueue_chapters(self, job_id: str) -> None:
+        """Extra entries are harmless: a run with no waiting request ends at once."""
+        payload: dict[str, object] = {
+            "job_id": f"chapters-{job_id}-{uuid.uuid4().hex[:8]}",
+            "job_timeout": self._job_timeout,
+            "on_failure": Callback(RQ_ON_CHAPTERS_FAILURE),
+        }
+        if self._result_ttl is not None:
+            payload["result_ttl"] = self._result_ttl
+        try:
+            await asyncio.to_thread(self._queue.enqueue, RQ_PROCESS_CHAPTERS, job_id, **payload)
+        except Exception as exc:
+            raise DomainError(ErrorType.STORAGE_FAILED, "failed to enqueue job") from exc
 
     def _has_queued(self, job_id: str, run_count: int) -> bool:
         for rq_id in self._candidate_ids(job_id, run_count):

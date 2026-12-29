@@ -14,6 +14,10 @@ except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 from app.application.capabilities import engine_available, engine_label, refresh_engine_voices
+from app.application.pipeline.chapter_retry import (
+    failed_chapters_summary,
+    is_failed_chapters_message,
+)
 from app.application.pipeline.checkpoint import CheckpointStore
 from app.application.pipeline.edge_fallback import (
     EDGE_ENGINE,
@@ -26,7 +30,13 @@ from app.application.pipeline.parse import is_srt_document, strip_srt
 from app.application.pipeline.subtitle_formats import detect_document_format
 from app.application.pipeline.tts import resolve_voice
 from app.domain.audio import SPEED_DEFAULT, ensure_valid_speed
-from app.domain.chapters import ChapterManifest, chapter_disk_name, display_filename
+from app.domain.chapters import (
+    ChapterManifest,
+    ChapterRequest,
+    ChapterStatus,
+    chapter_disk_name,
+    display_filename,
+)
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import (
     Job,
@@ -40,6 +50,7 @@ from app.domain.jobs import (
 from app.domain.languages import AUTO_SOURCE_LANGUAGE, ensure_valid_languages
 from app.domain.ports import (
     ChapterManifestStore,
+    ChapterRequestStore,
     CheckpointStorage,
     DiskJobStore,
     JobQueue,
@@ -98,6 +109,7 @@ class JobService:
         fallback_engine: str = EDGE_ENGINE,
         fallback_scope: str = "chapter",
         checkpoint_storage_factory: Callable[[Path], CheckpointStorage] | None = None,
+        chapter_requests_factory: Callable[[Path], ChapterRequestStore] | None = None,
     ) -> None:
         self._jobs = jobs
         self._source_storage = source_storage
@@ -126,6 +138,7 @@ class JobService:
         self._fallback_engine = fallback_engine.strip().lower()
         self._fallback_scope = fallback_scope.strip().lower()
         self._checkpoint_storage_factory = checkpoint_storage_factory
+        self._chapter_requests_factory = chapter_requests_factory
 
     async def create(self, command: CreateJobCommand) -> Job:
         source_language = command.source_language.strip()
@@ -402,6 +415,7 @@ class JobService:
             raise DomainError(ErrorType.INVALID_INPUT, "job not found")
         if job.status is not JobStatus.FAILED:
             raise DomainError(ErrorType.INVALID_INPUT, "job cannot be retried")
+        self._reject_while_chapters_run(job_id)
         assert_legal_transition(job.status, JobStatus.QUEUED)
         job = replace(
             job,
@@ -431,6 +445,80 @@ class JobService:
             },
         )
         return job
+
+    async def retry_chapter(
+        self, job_id: str, ordinal: int, *, force: bool = False, retranslate: bool = False
+    ) -> Job:
+        """Accept a retry of one chapter. The job keeps its status while that runs.
+
+        ``force`` reads a ready chapter again. Its current audio stays available
+        until the new file is complete.
+        """
+        job = await self._filesystem().get_job(job_id)
+        if job is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+        manifest = self.load_chapter_manifest(job_id)
+        record = None if manifest is None else manifest.by_ordinal(ordinal)
+        requests = self._chapter_requests(job_id)
+        if record is None or requests is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "chapter not found")
+        if not is_terminal(job.status):
+            raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
+        if record.status is ChapterStatus.READY and not force:
+            raise DomainError(ErrorType.INVALID_INPUT, "chapter is already ready")
+        # A second click keeps the request that may already be running.
+        if ordinal not in {item.ordinal for item in requests.list()}:
+            requests.save(
+                ChapterRequest(ordinal=ordinal, force=force, retranslate=force and retranslate)
+            )
+        await self.enqueue_chapters(job_id)
+        logger.info(
+            "chapter_retry_enqueued",
+            extra={"job_id": job_id, "chunk_id": None, "ordinal": ordinal, "force": force},
+        )
+        return job
+
+    async def enqueue_chapters(self, job_id: str) -> None:
+        await self._queue.enqueue_chapters(job_id)
+
+    async def resume_chapters(self, job_id: str) -> bool:
+        """Queue the chapter retries that a stopped worker left behind."""
+        if not self.waiting_chapters(job_id):
+            return False
+        await self.enqueue_chapters(job_id)
+        return True
+
+    def waiting_chapters(self, job_id: str) -> set[int]:
+        requests = self._chapter_requests(job_id)
+        return set() if requests is None else {item.ordinal for item in requests.list()}
+
+    async def settle_after_chapters(self, job_id: str) -> None:
+        """Finish a failed job once its last chapter is ready, or refresh its message."""
+        job = await self._filesystem().get_job(job_id)
+        manifest = self.load_chapter_manifest(job_id)
+        if job is None or manifest is None or job.status is not JobStatus.FAILED:
+            return
+        total, ready, _ = manifest.counts()
+        if ready == total:
+            await self.retry(job_id)
+            return
+        summary = failed_chapters_summary(manifest)
+        if summary is None or not is_failed_chapters_message(job.message):
+            return
+        error_type, message, stage = summary
+        await self._jobs.save(
+            replace(job, error_type=error_type, message=message, error_stage=stage)
+        )
+
+    def _chapter_requests(self, job_id: str) -> ChapterRequestStore | None:
+        factory = self._chapter_requests_factory
+        directory = self._job_directory(job_id)
+        return factory(directory) if factory is not None and directory.is_dir() else None
+
+    def _reject_while_chapters_run(self, job_id: str) -> None:
+        # A job run that finds the lock taken gives up, and the job would stay queued.
+        if self.waiting_chapters(job_id) or self._is_job_locked(job_id):
+            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
 
     def edge_fallback_offered(self) -> bool:
         """True when the explicit per-chapter Edge button is enabled. Never automatic."""
@@ -466,6 +554,8 @@ class JobService:
         if not self.edge_fallback_offered():
             raise DomainError(ErrorType.INVALID_INPUT, "edge fallback is not enabled")
         self._reject_unless_edge_continue(job)
+        if self.waiting_chapters(job_id):
+            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
         voice = await self._edge_voice_for(job)
         previous = ""
         with self._exclusive_job_lock(job_id) as held:
@@ -727,7 +817,11 @@ class JobService:
                     extra={"job_id": job_id, "chunk_id": None},
                 )
                 continue
-            if job is None or is_terminal(job.status):
+            if job is None:
+                continue
+            if is_terminal(job.status):
+                if await self.resume_chapters(job_id):
+                    recovered.append(job_id)
                 continue
             if self._is_job_locked(job.id):
                 logger.info(

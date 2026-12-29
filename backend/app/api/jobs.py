@@ -25,6 +25,8 @@ from app.api.schemas import (
     AnalyzeResponse,
     ChapterListItem,
     ChapterListResponse,
+    ChapterRetryBody,
+    ChapterRetryResponse,
     ChapterSummary,
     DetectLanguageResponse,
     JobCreatedResponse,
@@ -216,6 +218,16 @@ async def download_job_document(
     )
 
 
+_RETRY_CONFLICTS = frozenset(
+    {
+        "job cannot be retried",
+        "job is still running",
+        "chapter is already ready",
+        "a chapter is still being generated",
+    }
+)
+
+
 @router.post("/api/jobs/{job_id}/retry", status_code=202, response_model=JobCreatedResponse)
 async def retry_job(
     job_id: str,
@@ -230,10 +242,10 @@ async def retry_job(
                 status_code=404,
                 detail=envelope(ErrorType.INVALID_INPUT, "job not found"),
             ) from exc
-        if exc.error_type is ErrorType.INVALID_INPUT and exc.message == "job cannot be retried":
+        if exc.error_type is ErrorType.INVALID_INPUT and exc.message in _RETRY_CONFLICTS:
             raise HTTPException(
                 status_code=409,
-                detail=envelope(ErrorType.INVALID_INPUT, "job cannot be retried"),
+                detail=envelope(ErrorType.INVALID_INPUT, exc.message),
             ) from exc
         raise
     return JobCreatedResponse(job_id=retried.id, status=retried.status)
@@ -242,6 +254,7 @@ async def retry_job(
 _CONTINUE_CONFLICTS = frozenset(
     {
         "job is still running",
+        "a chapter is still being generated",
         "job cannot continue with Edge",
         "job already uses Edge",
         "edge fallback is not enabled",
@@ -300,7 +313,8 @@ async def list_job_chapters(
             partial=False,
             items=[],
         )
-    items = _chapter_items(service, job, manifest)
+    waiting = await run_in_threadpool(service.waiting_chapters, job.id)
+    items = _chapter_items(service, job, manifest, waiting)
     total, ready, failed = manifest.counts()
     if status is not None:
         allowed = {item.value for item in ChapterStatus}
@@ -330,6 +344,7 @@ async def list_job_chapters(
         offset=offset,
         limit=limit,
         partial=ready < total,
+        regenerating=len(waiting),
         items=page,
     )
 
@@ -373,6 +388,39 @@ async def download_chapter_audio(
         media_type=_MEDIA_TYPES[job.output_format],
         filename=filename,
         content_disposition_type=disposition,
+    )
+
+
+@router.post(
+    "/api/jobs/{job_id}/chapters/{ordinal}/retry",
+    status_code=202,
+    response_model=ChapterRetryResponse,
+)
+async def retry_chapter(
+    job_id: str,
+    ordinal: int,
+    body: ChapterRetryBody | None = None,
+    service: JobService = Depends(get_job_service),
+) -> ChapterRetryResponse:
+    """Retry a failed chapter, or read a ready one again with ``force``."""
+    _require_uuid(job_id)
+    options = body or ChapterRetryBody()
+    try:
+        await service.retry_chapter(
+            job_id, ordinal, force=options.force, retranslate="translate" in options.stages
+        )
+    except DomainError as exc:
+        if exc.message in {"job not found", "chapter not found"}:
+            raise HTTPException(
+                status_code=404, detail=envelope(exc.error_type, exc.message)
+            ) from exc
+        if exc.message in _RETRY_CONFLICTS:
+            raise HTTPException(
+                status_code=409, detail=envelope(exc.error_type, exc.message)
+            ) from exc
+        raise
+    return ChapterRetryResponse(
+        job_id=job_id, ordinal=ordinal, status=ChapterStatus.GENERATING.value
     )
 
 
@@ -442,7 +490,7 @@ def _chapter_fields(
 
 
 def _chapter_items(
-    service: JobService, job: Job, manifest: ChapterManifest
+    service: JobService, job: Job, manifest: ChapterManifest, waiting: set[int]
 ) -> list[ChapterListItem]:
     total = len(manifest.chapters)
     items: list[ChapterListItem] = []
@@ -456,7 +504,11 @@ def _chapter_items(
                 chapter_number=record.chapter_number,
                 title=record.title,
                 title_source=record.title_source,
-                status=record.status.value,
+                status=(
+                    ChapterStatus.GENERATING.value
+                    if record.ordinal in waiting
+                    else record.status.value
+                ),
                 chunk_first=record.chunk_first,
                 chunk_last=record.chunk_last,
                 duration_ms=record.duration_ms,
@@ -469,6 +521,7 @@ def _chapter_items(
                 ),
                 tts_engine=record.tts_engine,
                 note=record.note,
+                generation=record.generation,
             )
         )
     return items
