@@ -144,7 +144,7 @@ def _languages_for_provider(provider: str) -> tuple[str, ...]:
         from app.providers.translation.ollama import SUPPORTED_LANGUAGES
 
         return SUPPORTED_LANGUAGES
-    return ("en-US", "ja-JP", "ko-KR", "vi-VN")
+    return tuple(FakeTranslationProvider().supported_languages())
 
 
 def build_available_translation_profiles(settings: Settings) -> list[TranslationProfile]:
@@ -160,7 +160,7 @@ def build_available_translation_profiles(settings: Settings) -> list[Translation
                 badge="MOCK",
                 description="Mock translation for tests",
                 is_default=True,
-                supported_languages=("en-US", "ja-JP", "ko-KR", "vi-VN"),
+                supported_languages=_languages_for_provider("fake"),
             )
         ]
 
@@ -275,7 +275,8 @@ def build_available_translation_profiles(settings: Settings) -> list[Translation
             )
         )
 
-    if _nllb_available():
+    # The API image has no NLLB packages, but the worker that translates does.
+    if default_provider == "nllb" or _nllb_available():
         model_id = settings.nllb_model_id
         is_distilled_600m = "600M" in model_id or "600m" in model_id
         profile_id = "nllb-600m" if is_distilled_600m else f"nllb-{model_id.split('/')[-1]}"
@@ -312,14 +313,10 @@ def build_available_translation_profiles(settings: Settings) -> list[Translation
             matched_idx = idx
             break
 
-    if matched_idx is None and (default_provider != "nllb" or _nllb_available()):
+    if matched_idx is None:
         slug = default_model.split("/")[-1].replace(":", "-")
         default_id = slug if slug.startswith(default_provider) else f"{default_provider}-{slug}"
-        badge = (
-            "ONLINE"
-            if default_provider in ("gemini", "groq", "openrouter")
-            else ("OFFLINE" if default_provider == "nllb" else "LOCAL")
-        )
+        badge = "ONLINE" if default_provider in ("gemini", "groq", "openrouter") else "LOCAL"
         configured_profile = TranslationProfile(
             id=default_id,
             provider=default_provider,
@@ -346,11 +343,6 @@ def build_available_translation_profiles(settings: Settings) -> list[Translation
         logger.warning(
             "configured_default_provider_openrouter_missing_api_key",
             extra={"provider": "openrouter", "model": default_model},
-        )
-    elif default_provider == "nllb" and not _nllb_available():
-        logger.warning(
-            "configured_default_provider_nllb_missing_dependencies",
-            extra={"provider": "nllb", "model": default_model},
         )
 
     return [replace(p, is_default=(i == matched_idx)) for i, p in enumerate(profiles)]
