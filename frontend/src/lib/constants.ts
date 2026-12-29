@@ -5,6 +5,9 @@ export const SPEED_DEFAULT = 1.0;
 export const POLL_INTERVAL_MS = 1000;
 export const MAX_RETRY_INTERVAL_MS = 10_000;
 export const LAST_JOB_STORAGE_KEY = "last_job_id";
+export const LIBRARY_STORAGE_KEY = "audiobook_studio_library";
+export const LIBRARY_LIMIT = 20;
+export const LIBRARY_POLL_INTERVAL_MS = 5000;
 export const TTS_ENGINE_STORAGE_KEY = "audiobook_studio_tts_engine";
 export const THEME_STORAGE_KEY = "audiobook_studio_theme";
 // Fallback only, used when capabilities.limits.max_upload_bytes is missing.

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import { JOB_ID, capabilitiesFixture, jsonResponse, queuedJob } from "./test/fixtures";
-import { LAST_JOB_STORAGE_KEY, THEME_STORAGE_KEY } from "./lib/constants";
+import { LAST_JOB_STORAGE_KEY, LIBRARY_STORAGE_KEY, THEME_STORAGE_KEY } from "./lib/constants";
 
 afterEach(() => {
   sessionStorage.clear();
@@ -63,36 +63,70 @@ describe("App", () => {
     });
 
     render(<App />);
-    await screen.findByLabelText("Paste story");
+    await screen.findByLabelText("Paste your text");
     expect(screen.queryByRole("button", { name: /cancel/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
-    await user.type(screen.getByLabelText("Paste story"), "Once upon a time");
-    await user.click(screen.getByRole("button", { name: "Generate" }));
-    expect(await screen.findByText("Waiting in queue")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Progress" })).toHaveFocus();
+    await user.type(screen.getByLabelText("Paste your text"), "Once upon a time");
+    await user.click(screen.getByRole("button", { name: "Create audiobook" }));
+    expect(await screen.findByText("Waiting to start")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Once upon a time" })).toHaveFocus();
     expect(
-      await screen.findByText("Translating 12/35", undefined, { timeout: 3000 }),
+      await screen.findByText("part 12 of 35", undefined, { timeout: 3000 }),
     ).toBeInTheDocument();
-    const player = await screen.findByLabelText("Generated audiobook", undefined, {
-      timeout: 3000,
-    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    await user.click(
+      await screen.findByRole("button", { name: "Play audiobook" }, { timeout: 3000 }),
+    );
+    expect(play).toHaveBeenCalledTimes(1);
+    const player = screen.getByLabelText("Audiobook audio");
     expect(player).toHaveAttribute("src", `/api/jobs/${JOB_ID}/audio`);
     expect(sessionStorage.getItem(LAST_JOB_STORAGE_KEY)).toBe(JOB_ID);
   });
 
-  it("pauses the other players when one starts", async () => {
-    mockFetch(() => jsonResponse(capabilitiesFixture));
-    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue(undefined);
-    render(<App />);
-    const [first, second] = [0, 1].map(() =>
-      document.body.appendChild(document.createElement("audio")),
+  it("keeps a running job in the list, opens it again, and drops one the server lost", async () => {
+    const user = userEvent.setup();
+    const gone = "22222222-2222-4222-8222-222222222222";
+    localStorage.setItem(
+      LIBRARY_STORAGE_KEY,
+      JSON.stringify([
+        { id: JOB_ID, name: "harbour.txt", createdAt: "2026-01-01T00:00:00Z" },
+        { id: gone, name: "lost.txt", createdAt: "2026-01-01T00:00:00Z" },
+      ]),
     );
-    first.dispatchEvent(new Event("play"));
-    expect(pause.mock.contexts).toContain(second);
-    expect(pause.mock.contexts).not.toContain(first);
-    first.remove();
-    second.remove();
-    pause.mockRestore();
+    mockFetch((url) => {
+      if (url.endsWith("/api/capabilities")) {
+        return jsonResponse(capabilitiesFixture);
+      }
+      if (url.endsWith(gone)) {
+        return jsonResponse({ error_type: "INVALID_INPUT", message: "job not found" }, 404);
+      }
+      return jsonResponse(queuedJob({ status: "translating", chunk_total: 4 }));
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /harbour\.txt\s*Being made/ }));
+    expect(await screen.findByRole("heading", { name: "harbour.txt" })).toBeInTheDocument();
+    expect(sessionStorage.getItem(LAST_JOB_STORAGE_KEY)).toBe(JOB_ID);
+
+    await user.click(screen.getByRole("button", { name: "New audiobook" }));
+    expect(await screen.findByLabelText("Paste your text")).toHaveValue("");
+    expect(screen.getByRole("button", { name: /harbour\.txt/ })).toBeInTheDocument();
+    expect(screen.queryByText("lost.txt")).toBeNull();
+    expect(sessionStorage.getItem(LAST_JOB_STORAGE_KEY)).toBeNull();
+  });
+
+  it("keeps the story when the server cannot be reached", async () => {
+    const user = userEvent.setup();
+    mockFetch((url) => {
+      if (url.endsWith("/api/capabilities")) {
+        return jsonResponse(capabilitiesFixture);
+      }
+      throw new TypeError("Failed to fetch");
+    });
+    render(<App />);
+    await user.type(await screen.findByLabelText("Paste your text"), "Once upon a time");
+    await user.click(screen.getByRole("button", { name: "Create audiobook" }));
+    expect(await screen.findByText("Cannot reach the server")).toBeInTheDocument();
+    expect(screen.getByLabelText("Paste your text")).toHaveValue("Once upon a time");
   });
 
   it("shows a translation download for a completed subtitle job", async () => {
@@ -119,10 +153,10 @@ describe("App", () => {
       return jsonResponse({ error_type: "INVALID_INPUT", message: `unexpected ${url}` }, 500);
     });
     render(<App />);
-    expect(await screen.findAllByText("Translated 3 / 3 lines")).not.toHaveLength(0);
-    const link = screen.getByRole("link", { name: "Download translation" });
+    expect(await screen.findByText("Your translation is ready: 3 lines.")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Save translation" });
     expect(link).toHaveAttribute("href", `/api/jobs/${JOB_ID}/document`);
-    expect(screen.queryByLabelText("Generated audiobook")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Play audiobook" })).toBeNull();
   });
 
   it("restores the last job from sessionStorage", async () => {
@@ -145,8 +179,10 @@ describe("App", () => {
       return jsonResponse({ error_type: "INVALID_INPUT", message: `unexpected ${url}` }, 500);
     });
     render(<App />);
-    const player = await screen.findByLabelText("Generated audiobook");
-    expect(player).toHaveAttribute("src", `/api/jobs/${JOB_ID}/audio`);
+    const save = await screen.findByRole("link", { name: "Save MP3" });
+    expect(save).toHaveAttribute("href", `/api/jobs/${JOB_ID}/audio`);
+    // A job from before the list existed is added to it.
+    expect(localStorage.getItem(LIBRARY_STORAGE_KEY)).toContain(JOB_ID);
   });
 
   it("keeps the single audiobook download when a narrate job is one span", async () => {
@@ -175,7 +211,7 @@ describe("App", () => {
       return jsonResponse({ error_type: "INVALID_INPUT", message: `unexpected ${url}` }, 500);
     });
     render(<App />);
-    const download = await screen.findByRole("link", { name: "Download Audio File" });
+    const download = await screen.findByRole("link", { name: "Save MP3" });
     expect(download).toHaveAttribute("href", `/api/jobs/${JOB_ID}/audio`);
     expect(screen.queryByRole("region", { name: "Chapters" })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/chapters"))).toBe(false);
@@ -222,11 +258,11 @@ describe("App", () => {
     });
     render(<App />);
     expect(await screen.findByRole("region", { name: "Chapters" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Download all (ZIP)" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Save chapters as ZIP" })).toHaveAttribute(
       "href",
       `/api/jobs/${JOB_ID}/chapters.zip`,
     );
-    expect(screen.getByRole("link", { name: "Download Audio File" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Save MP3" })).toHaveAttribute(
       "href",
       `/api/jobs/${JOB_ID}/audio`,
     );
@@ -247,9 +283,9 @@ describe("App", () => {
       return jsonResponse({ error_type: "INVALID_INPUT", message: `unexpected ${url}` }, 500);
     });
     render(<App />);
-    await screen.findByLabelText("Paste story");
-    await user.type(screen.getByLabelText("Paste story"), "Once upon a time");
-    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await screen.findByLabelText("Paste your text");
+    await user.type(screen.getByLabelText("Paste your text"), "Once upon a time");
+    await user.click(screen.getByRole("button", { name: "Create audiobook" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("UNSUPPORTED_LANGUAGE: language not available");
     expect(alert.textContent).not.toMatch(/Traceback|at Object\./);
@@ -266,21 +302,21 @@ describe("App", () => {
 
     render(<App />);
     const toggleBtn = await screen.findByRole("button", { name: "Toggle color theme" });
-    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-
-    // Click to toggle to light theme
-    await user.click(toggleBtn);
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+    // The system setting counts until the user picks a theme.
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
 
-    // Click to toggle back to dark theme
     await user.click(toggleBtn);
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+
+    await user.click(toggleBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
   });
 
   it("initializes with saved theme from localStorage on load", async () => {
-    localStorage.setItem(THEME_STORAGE_KEY, "light");
+    localStorage.setItem(THEME_STORAGE_KEY, "dark");
     mockFetch((url) => {
       if (url.endsWith("/api/capabilities")) {
         return jsonResponse(capabilitiesFixture);
@@ -290,6 +326,6 @@ describe("App", () => {
 
     render(<App />);
     await screen.findByRole("button", { name: "Toggle color theme" });
-    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
   });
 });

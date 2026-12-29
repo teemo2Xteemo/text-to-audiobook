@@ -1,5 +1,5 @@
 import { AUTO_SOURCE_LANGUAGE, SPEED_MAX, SPEED_MIN } from "./constants";
-import type { JobMode, JobStatus, Voice } from "../api/types";
+import type { JobMode, JobStatus, JobStatusResponse, Voice } from "../api/types";
 
 export function voicesForTarget(
   voices: readonly Voice[],
@@ -62,60 +62,64 @@ export function canGenerate(input: {
   return hasText !== hasFile;
 }
 
-export function progressCopy(
-  status: JobStatus,
-  chunkCurrent: number,
-  chunkTotal: number,
-  mode?: JobMode,
-  runCount = 0,
-  chaptersReady = 0,
-  chaptersTotal = 0,
-  lineTotal = 0,
-): string {
-  let copy: string;
-  switch (status) {
+/** What the job is doing now, in words a reader of stories would use. */
+export function progressCopy(job: JobStatusResponse): string {
+  const total = job.chapters_total ?? 0;
+  switch (job.status) {
     case "queued":
-      copy = "Waiting in queue";
-      break;
+      return "Waiting to start";
     case "parsing":
-      copy = "Reading story";
-      break;
+      return "Reading your story";
     case "translating":
-      if (mode === "subtitle") {
-        copy = "Translating lines…";
-      } else if (mode === "narrate") {
-        copy = chunkTotal > 0 ? `Preparing text ${chunkCurrent}/${chunkTotal}` : "Preparing text";
-      } else {
-        copy = chunkTotal > 0 ? `Translating ${chunkCurrent}/${chunkTotal}` : "Translating";
-      }
-      break;
+      return job.mode === "narrate" ? "Preparing the text" : "Translating";
     case "preparing_tts":
-      copy = "Preparing narration";
-      break;
-    case "generating_audio":
-      copy =
-        chunkTotal > 0 ? `Generating audio ${chunkCurrent}/${chunkTotal}` : "Generating audio";
-      break;
+      return "Preparing the narration";
+    case "generating_audio": {
+      const current = (job.chapters_ready ?? 0) + (job.chapters_failed ?? 0) + 1;
+      return total > 1
+        ? `Reading chapter ${Math.min(current, total)} of ${total} aloud`
+        : "Reading aloud";
+    }
     case "merging":
-      copy = mode === "subtitle" ? "Writing file" : "Merging";
-      break;
+      return job.mode === "subtitle" ? "Writing the file" : "Joining the audio";
     case "completed":
-      copy =
-        mode === "subtitle" && lineTotal > 0
-          ? `Translated ${lineTotal} / ${lineTotal} lines`
-          : "Completed";
-      break;
+      return "Ready";
     case "failed":
-      copy = "Failed";
-      break;
+      return "Stopped";
   }
-  if (status === "generating_audio" && chaptersTotal > 1) {
-    copy = `${copy} · ${chaptersReady}/${chaptersTotal} chapters ready`;
+}
+
+/** Counts behind the headline: finished chapters, the part in work and the attempt. */
+export function progressDetail(job: JobStatusResponse): string {
+  const ready = job.chapters_ready ?? 0;
+  const details: string[] = [];
+  if ((job.chapters_total ?? 0) > 1 && ready > 0) {
+    details.push(`${countLabel(ready, "chapter")} ready to play`);
   }
-  if (runCount > 1 && !isTerminalStatus(status)) {
-    return `${copy} · run ${runCount}`;
+  if (job.chunk_total > 0 && !isTerminalStatus(job.status) && job.status !== "merging") {
+    details.push(`part ${job.chunk_current} of ${job.chunk_total}`);
   }
-  return copy;
+  if ((job.run_count ?? 0) > 1 && !isTerminalStatus(job.status)) {
+    details.push(`attempt ${job.run_count}`);
+  }
+  return details.join(", ");
+}
+
+export function countLabel(count: number, noun: string): string {
+  return `${count.toLocaleString("en")} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** One line about a job for the list on the start page. */
+export function jobSummary(job: JobStatusResponse): string {
+  const total = job.chapters_total ?? 0;
+  const ready = job.chapters_ready ?? 0;
+  if (job.status === "completed") {
+    return total > 1 ? `Ready, ${countLabel(total, "chapter")}` : "Ready";
+  }
+  if (job.status === "failed") {
+    return total > 1 ? `Stopped, ${ready} of ${total} chapters ready` : "Stopped";
+  }
+  return total > 1 ? `Being made, ${ready} of ${total} chapters ready` : "Being made";
 }
 
 export function formatBytes(size: number): string {
@@ -136,9 +140,12 @@ export function formatBytes(size: number): string {
 
 export function formatClock(durationMs: number): string {
   const total = Math.max(0, Math.round(durationMs / 1000));
-  const minutes = Math.floor(total / 60);
-  const seconds = total % 60;
-  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = (total % 60).toString().padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${minutes.toString().padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
 }
 
 export function languageLabel(code: string): string {
@@ -165,14 +172,16 @@ export function languageDisplayName(code: string): string {
   }
 }
 
-export function voiceDisplayParts(label: string, id: string): { title: string; subtitle: string } {
-  const cleaned = label
+/** Short name for a voice, and what the provider says about it. */
+export function voiceDisplayParts(voice: Voice): { title: string; subtitle: string } {
+  const title = voice.label
     .replace(/^Microsoft\s+/i, "")
-    .replace(/\s+Online\s+\(Natural\)\s*-\s*/i, " (Natural) · ")
+    .replace(/\s+Online\s+\(Natural\).*$/i, "")
     .trim();
+  const gender = voice.gender ? voice.gender[0].toUpperCase() + voice.gender.slice(1) : "";
   return {
-    title: cleaned || label,
-    subtitle: id !== label ? `Voice ID · ${id}` : "Neural narrator",
+    title: title || voice.label || voice.id,
+    subtitle: [gender, voice.description ?? ""].filter(Boolean).join(", "),
   };
 }
 
@@ -361,103 +370,47 @@ function mergeRollingCue(previous: string, current: string): string | null {
   return null;
 }
 
-export type TextMetrics = {
-  chars: number;
-  words: number;
-  estimatedChunks: number;
-  isSrt: boolean;
-};
-
-export function estimateTextMetrics(text: string): TextMetrics {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return { chars: 0, words: 0, estimatedChunks: 0, isSrt: false };
-  }
-  const chars = trimmed.length;
-  const cjkMatches = trimmed.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g);
-  const nonCjkWords = trimmed
-    .replace(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
-  const words = nonCjkWords + (cjkMatches ? cjkMatches.length : 0);
-  const estimatedChunks = Math.max(1, Math.ceil(chars / 1200));
-  return {
-    chars,
-    words,
-    estimatedChunks,
-    isSrt: isSrtContent(trimmed),
-  };
-}
-
-export type PipelineStep = {
-  key: Exclude<JobStatus, "failed">;
-  label: string;
-};
-
-export const PIPELINE_STEPS: readonly PipelineStep[] = [
-  { key: "queued", label: "Queue" },
-  { key: "parsing", label: "Parse" },
-  { key: "translating", label: "Translate" },
-  { key: "preparing_tts", label: "Narrate" },
-  { key: "generating_audio", label: "Synthesize" },
-  { key: "merging", label: "Master" },
-  { key: "completed", label: "Ready" },
+const STAGE_ORDER: readonly JobStatus[] = [
+  "queued",
+  "parsing",
+  "translating",
+  "preparing_tts",
+  "generating_audio",
+  "merging",
+  "completed",
 ];
+
+export type PipelineStep = { label: string; stages: readonly JobStatus[] };
 
 export function pipelineStepsForMode(mode?: JobMode): readonly PipelineStep[] {
   if (mode === "subtitle") {
     return [
-      { key: "queued", label: "Queue" },
-      { key: "parsing", label: "Parse" },
-      { key: "translating", label: "Translate" },
-      { key: "merging", label: "Write" },
-      { key: "completed", label: "Ready" },
+      { label: "Read story", stages: ["parsing"] },
+      { label: "Translate", stages: ["translating"] },
+      { label: "Write file", stages: ["merging"] },
     ];
   }
   return [
-    { key: "queued", label: "Queue" },
-    { key: "parsing", label: "Parse" },
-    { key: "translating", label: mode === "narrate" ? "Prepare" : "Translate" },
-    { key: "preparing_tts", label: "Narrate" },
-    { key: "generating_audio", label: "Synthesize" },
-    { key: "merging", label: "Master" },
-    { key: "completed", label: "Ready" },
+    { label: "Read story", stages: ["parsing"] },
+    { label: mode === "narrate" ? "Prepare text" : "Translate", stages: ["translating"] },
+    { label: "Narrate", stages: ["preparing_tts", "generating_audio"] },
+    { label: "Join audio", stages: ["merging"] },
   ];
 }
 
 export type StepVisualState = "done" | "active" | "upcoming" | "error";
 
-export function stepVisualState(
-  jobStatus: JobStatus,
-  jobStage: JobStatus,
-  stepKey: Exclude<JobStatus, "failed">,
-): StepVisualState {
-  if (jobStatus === "completed") {
+export function stepVisualState(job: JobStatusResponse, step: PipelineStep): StepVisualState {
+  if (job.status === "completed") {
     return "done";
   }
-  const order = PIPELINE_STEPS.map((s) => s.key);
-  const activeStage = jobStatus === "failed" ? jobStage : jobStatus;
-  const activeIdx = order.indexOf(activeStage === "failed" ? "queued" : activeStage);
-  const stepIdx = order.indexOf(stepKey);
-
-  if (jobStatus === "failed") {
-    if (stepIdx < activeIdx) {
-      return "done";
-    }
-    if (stepIdx === activeIdx) {
-      return "error";
-    }
-    return "upcoming";
+  const failed = job.status === "failed";
+  const current = STAGE_ORDER.indexOf(failed ? (job.error_stage ?? "queued") : job.status);
+  const positions = step.stages.map((stage) => STAGE_ORDER.indexOf(stage));
+  if (positions.includes(current)) {
+    return failed ? "error" : "active";
   }
-
-  if (stepIdx < activeIdx) {
-    return "done";
-  }
-  if (stepIdx === activeIdx) {
-    return "active";
-  }
-  return "upcoming";
+  return Math.max(...positions) < current ? "done" : "upcoming";
 }
 
 export function computeProgressPercent(
@@ -469,7 +422,7 @@ export function computeProgressPercent(
     chunkTotal > 0 ? Math.min(1, Math.max(0, chunkCurrent / chunkTotal)) : 0;
   switch (status) {
     case "queued":
-      return 6;
+      return 0;
     case "parsing":
       return 14;
     case "translating":

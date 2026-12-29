@@ -5,6 +5,7 @@ import type { M4bState } from "../api/types";
 import { CHAPTER_POLL_INTERVAL_MS } from "../lib/constants";
 import { apiBaseUrl } from "../lib/env";
 import { playerSrc } from "../lib/jobUi";
+import { SaveLink, SaveRow } from "./SaveRow";
 
 type M4bExportProps = {
   jobId: string;
@@ -62,31 +63,53 @@ export function M4bExport({ jobId, revision }: M4bExportProps) {
   }
   const stale = state.status === "stale";
   const message = error ?? (state.status === "failed" ? state.message : null);
+  // A build that waits for a worker reports no progress yet.
+  const waiting = building && state.progress === 0;
+  const percent = Math.round(state.progress * 100);
 
   return (
-    <div className="m4b-export">
-      {building ? (
-        <span role="status">
-          {state.progress > 0
-            ? `Building M4B… ${Math.round(state.progress * 100)}%`
-            : "M4B is waiting to start…"}
-        </span>
-      ) : null}
-      {state.download_url ? (
-        <a className="btn-download" href={playerSrc(apiBaseUrl(), state.download_url)} download>
-          {stale ? "Download old M4B" : "Download M4B"}
-        </a>
-      ) : null}
-      {!building && state.status !== "ready" ? (
-        <button type="button" className="btn-download" onClick={() => void build()}>
-          {stale ? "Rebuild M4B" : "Build M4B"}
+    <SaveRow
+      title="One audiobook file"
+      detail={
+        stale ? "Out of date: a chapter has changed" : building ? null : "M4B with chapter marks"
+      }
+      below={
+        <>
+          {building ? (
+            <div className="m4b-progress">
+              <span role="status">
+                {waiting ? "M4B is waiting to start…" : `Building M4B… ${percent}%`}
+              </span>
+              <div className="bar bar-thin" aria-hidden="true">
+                <div style={{ width: `${percent}%` }} />
+              </div>
+            </div>
+          ) : null}
+          {stale && state.download_url ? (
+            <a className="text-link" href={playerSrc(apiBaseUrl(), state.download_url)} download>
+              Save the old M4B
+            </a>
+          ) : null}
+          {message ? (
+            <p role="alert" className="error-text">
+              {message}
+            </p>
+          ) : null}
+        </>
+      }
+    >
+      {state.status === "ready" && state.download_url ? (
+        <SaveLink href={state.download_url} label="Save M4B" main />
+      ) : building ? null : (
+        <button
+          type="button"
+          className="button button-main"
+          aria-label={stale ? "Rebuild M4B" : "Build M4B"}
+          onClick={() => void build()}
+        >
+          {stale ? "Rebuild" : "Build"}
         </button>
-      ) : null}
-      {message ? (
-        <p role="alert" className="alert-banner alert-error">
-          {message}
-        </p>
-      ) : null}
-    </div>
+      )}
+    </SaveRow>
   );
 }

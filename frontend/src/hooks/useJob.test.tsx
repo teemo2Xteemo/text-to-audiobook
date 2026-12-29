@@ -178,4 +178,19 @@ describe("useJob poll retry", () => {
       expect(hook.result.current.job?.status).toBe("translating");
     }
   });
+
+  it("drops an answer for a job the user has left", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    const hook = renderHook(() => useJob());
+    act(() => hook.result.current.open(JOB_ID));
+    expect(hook.result.current.activeId).toBe(JOB_ID);
+    act(() => hook.result.current.close());
+    await act(async () => answer(jsonResponse(queuedJob())));
+    expect(hook.result.current.status).toBe("idle");
+    expect(hook.result.current.activeId).toBeNull();
+  });
 });

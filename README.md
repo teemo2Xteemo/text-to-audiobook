@@ -19,7 +19,7 @@ Chinese → Vietnamese is a common example, not the only supported pair. Languag
 - **Narrate Mode & Pre-Submit Analysis:** Direct speech synthesis from text in source language without translation or LLM calls, script encoding and chapter analysis, fast candidate language detection, and voice audition previews.
 - **High-Throughput Parallel Chunks:** Asynchronous parallel chunk processing with configurable concurrency limits for rapid translation and audio generation.
 - **Audio & Subtitle Sync:** Timed SRT subtitle generation, automatic timestamp alignment, and synchronized timeline merging.
-- **Studio UI & Hot Reload:** Modernized React Studio UI, translation profile selector, SRT timestamp cleaner, and hybrid host-Vite HMR dev mode.
+- **Web UI & Hot Reload:** One screen each to prepare, make, and listen; one player for all chapters; a list of recent audiobooks kept in the browser; hybrid host-Vite HMR dev mode.
 
 ### OpenRouter profiles
 

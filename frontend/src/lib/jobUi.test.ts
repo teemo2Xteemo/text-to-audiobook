@@ -1,20 +1,24 @@
 import { describe, expect, it } from "vitest";
 
 import type { Voice } from "../api/types";
+import { queuedJob } from "../test/fixtures";
 import {
   canGenerate,
   computeProgressPercent,
   detectSubtitleFormat,
-  estimateTextMetrics,
   formatDuration,
   friendlyError,
   isSrtContent,
   playerSrc,
+  jobSummary,
+  pipelineStepsForMode,
   progressCopy,
+  progressDetail,
   resolveSourceDefault,
   resolveTargetDefault,
   stepVisualState,
   stripSrtToText,
+  voiceDisplayParts,
   voicesForTarget,
 } from "./jobUi";
 
@@ -63,25 +67,37 @@ describe("jobUi", () => {
     );
   });
 
-  it("maps status and chunk counts to progress copy", () => {
-    expect(progressCopy("queued", 0, 0)).toBe("Waiting in queue");
-    expect(progressCopy("translating", 12, 35)).toBe("Translating 12/35");
-    expect(progressCopy("generating_audio", 8, 35)).toBe("Generating audio 8/35");
-    expect(progressCopy("generating_audio", 1830, 4500, undefined, 1)).toBe(
-      "Generating audio 1830/4500",
+  it("says what the job does, with chapters and parts from the API", () => {
+    const making = queuedJob({
+      status: "generating_audio",
+      chunk_current: 40,
+      chunk_total: 80,
+      chapters_total: 12,
+      chapters_ready: 5,
+      run_count: 2,
+    });
+    expect(progressCopy(making)).toBe("Reading chapter 6 of 12 aloud");
+    expect(progressDetail(making)).toBe("5 chapters ready to play, part 40 of 80, attempt 2");
+    expect(jobSummary(making)).toBe("Being made, 5 of 12 chapters ready");
+
+    const single = queuedJob({ status: "translating", chunk_current: 12, chunk_total: 35 });
+    expect(progressCopy(single)).toBe("Translating");
+    expect(progressDetail(single)).toBe("part 12 of 35");
+    expect(progressCopy({ ...single, mode: "narrate" })).toBe("Preparing the text");
+    expect(progressCopy(queuedJob({ status: "merging", mode: "subtitle" }))).toBe(
+      "Writing the file",
     );
-    expect(progressCopy("generating_audio", 1830, 4500, undefined, 4)).toBe(
-      "Generating audio 1830/4500 · run 4",
+    expect(jobSummary(queuedJob({ status: "failed", chapters_total: 3, chapters_ready: 1 }))).toBe(
+      "Stopped, 1 of 3 chapters ready",
     );
-    expect(progressCopy("generating_audio", 40, 80, "narrate", 2, 412, 800)).toBe(
-      "Generating audio 40/80 · 412/800 chapters ready · run 2",
+  });
+
+  it("shortens vendor voice labels and describes the voice", () => {
+    const voice = { id: "x", language: "en-US", label: "Microsoft Ada Online (Natural) - English" };
+    expect(voiceDisplayParts(voice)).toEqual({ title: "Ada", subtitle: "" });
+    expect(voiceDisplayParts({ ...voice, gender: "male", description: "Calm" }).subtitle).toBe(
+      "Male, Calm",
     );
-    expect(progressCopy("failed", 0, 0)).toBe("Failed");
-    expect(progressCopy("translating", 1, 4, "subtitle")).toBe("Translating lines…");
-    expect(progressCopy("completed", 4, 4, "subtitle", 0, 0, 0, 12)).toBe(
-      "Translated 12 / 12 lines",
-    );
-    expect(progressCopy("merging", 0, 0, "subtitle")).toBe("Writing file");
   });
 
   it("detectSubtitleFormat recognises pasted srt, vtt and ass", () => {
@@ -205,19 +221,30 @@ describe("jobUi", () => {
     expect(stripSrtToText(metadataOnlySrt)).toBe("");
   });
 
-  it("computes text metrics and pipeline progress percentage", () => {
-    const metrics = estimateTextMetrics("One two three");
-    expect(metrics.chars).toBe(13);
-    expect(metrics.words).toBe(3);
-    expect(metrics.estimatedChunks).toBe(1);
-    expect(metrics.isSrt).toBe(false);
-
-    expect(computeProgressPercent("queued", 0, 0)).toBe(6);
+  it("computes the progress percentage", () => {
+    expect(computeProgressPercent("queued", 0, 0)).toBe(0);
     expect(computeProgressPercent("translating", 5, 10)).toBe(35);
     expect(computeProgressPercent("completed", 10, 10)).toBe(100);
-    expect(stepVisualState("translating", "translating", "queued")).toBe("done");
-    expect(stepVisualState("translating", "translating", "translating")).toBe("active");
-    expect(stepVisualState("translating", "translating", "merging")).toBe("upcoming");
+  });
+
+  it("marks steps as done, active, failed or still to come", () => {
+    const states = (job: Parameters<typeof stepVisualState>[0]) =>
+      pipelineStepsForMode(job.mode).map((step) => stepVisualState(job, step));
+    expect(states(queuedJob())).toEqual(["upcoming", "upcoming", "upcoming", "upcoming"]);
+    expect(states(queuedJob({ status: "preparing_tts" }))).toEqual([
+      "done",
+      "done",
+      "active",
+      "upcoming",
+    ]);
+    expect(states(queuedJob({ status: "failed", error_stage: "generating_audio" }))).toEqual([
+      "done",
+      "done",
+      "error",
+      "upcoming",
+    ]);
+    // An unknown stage blames no step.
+    expect(states(queuedJob({ status: "failed" }))).not.toContain("error");
   });
 
   describe("friendlyError", () => {
