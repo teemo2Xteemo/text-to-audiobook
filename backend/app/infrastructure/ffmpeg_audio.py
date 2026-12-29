@@ -4,7 +4,8 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from shutil import rmtree
 
@@ -33,6 +34,27 @@ DEFAULT_ENCODE_TIMEOUT_CEILING_SECONDS = 1800.0
 _ENCODE_TIMEOUT_FACTOR = 4.0
 
 
+@contextmanager
+def _staged(destination: Path) -> Iterator[Path]:
+    """A path for FFmpeg to write to. It gets the final name only when the block succeeds.
+
+    A resumed job reuses any non-empty file it finds, and FFmpeg writes a valid header
+    first, so a killed encoder must not leave half a file under the final name.
+    """
+    # The suffix stays, because FFmpeg picks the container by it. The name keeps the
+    # chunk id in front, so the usual cleanup also finds what a killed worker left.
+    partial = destination.with_name(
+        f"{destination.stem}.{uuid.uuid4().hex}.partial{destination.suffix}"
+    )
+    try:
+        yield partial
+        if not partial.is_file():
+            raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "ffmpeg wrote no audio file")
+        partial.replace(destination)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 class FFmpegAudioProcessor:
     """Real FFmpeg normalize/merge/silence/duration/tempo for non-fake TTS."""
 
@@ -59,18 +81,19 @@ class FFmpegAudioProcessor:
         if not source.is_file():
             raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, f"Audio file not found: {source}")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        argv = normalize_argv(
-            source,
-            destination,
-            output_format=output_format,
-            bitrate_kbps=bitrate_kbps,
-            executable=self._resolved_executable(),
-        )
         if full_encode:
             timeout = await self._full_encode_timeout(source)
         else:
             timeout = DEFAULT_FFMPEG_TIMEOUT_SECONDS
-        await run_ffmpeg_argv(argv, timeout_seconds=timeout)
+        with _staged(destination) as partial:
+            argv = normalize_argv(
+                source,
+                partial,
+                output_format=output_format,
+                bitrate_kbps=bitrate_kbps,
+                executable=self._resolved_executable(),
+            )
+            await run_ffmpeg_argv(argv, timeout_seconds=timeout)
         return AudioArtifact(path=destination)
 
     async def merge(
@@ -90,12 +113,9 @@ class FFmpegAudioProcessor:
         destination.parent.mkdir(parents=True, exist_ok=True)
         list_file = destination.parent / (destination.name + ".concat.txt")
         write_concat_list(list_file, sources)
-        argv = concat_argv(
-            list_file,
-            destination,
-            executable=self._resolved_executable(),
-        )
-        await run_ffmpeg_argv(argv, timeout_seconds=self.merge_timeout_seconds(sources))
+        with _staged(destination) as partial:
+            argv = concat_argv(list_file, partial, executable=self._resolved_executable())
+            await run_ffmpeg_argv(argv, timeout_seconds=self.merge_timeout_seconds(sources))
         return AudioArtifact(path=destination)
 
     async def get_duration_ms(self, path: Path) -> int:
@@ -121,18 +141,19 @@ class FFmpegAudioProcessor:
         bitrate_kbps: int,
     ) -> AudioArtifact:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        argv = silence_argv(
-            duration_ms,
-            destination,
-            output_format=output_format,
-            bitrate_kbps=bitrate_kbps,
-            executable=self._resolved_executable(),
-        )
         timeout = scaled_subprocess_timeout_seconds(
             max(duration_ms, 0) / 1000.0,
             ceiling_seconds=self._encode_timeout_ceiling_seconds,
         )
-        await run_ffmpeg_argv(argv, timeout_seconds=timeout)
+        with _staged(destination) as partial:
+            argv = silence_argv(
+                duration_ms,
+                partial,
+                output_format=output_format,
+                bitrate_kbps=bitrate_kbps,
+                executable=self._resolved_executable(),
+            )
+            await run_ffmpeg_argv(argv, timeout_seconds=timeout)
         return AudioArtifact(path=destination)
 
     async def adjust_tempo(
@@ -147,18 +168,19 @@ class FFmpegAudioProcessor:
         if not source.is_file():
             raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, f"Audio file not found: {source}")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            argv = tempo_argv(
-                source,
-                destination,
-                factor,
-                output_format=output_format,
-                bitrate_kbps=bitrate_kbps,
-                executable=self._resolved_executable(),
-            )
-        except ValueError as exc:
-            raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, str(exc)) from exc
-        await run_ffmpeg_argv(argv)
+        with _staged(destination) as partial:
+            try:
+                argv = tempo_argv(
+                    source,
+                    partial,
+                    factor,
+                    output_format=output_format,
+                    bitrate_kbps=bitrate_kbps,
+                    executable=self._resolved_executable(),
+                )
+            except ValueError as exc:
+                raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, str(exc)) from exc
+            await run_ffmpeg_argv(argv)
         return AudioArtifact(path=destination)
 
     async def export_m4b(
