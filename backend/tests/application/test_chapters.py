@@ -647,3 +647,29 @@ def test_printed_numbers_cover_han_fullwidth_and_roman() -> None:
         chapter = split_chapters(text)[0]
         assert chapter.chapter_number == number
         assert chapter.kind is ChapterKind.CHAPTER
+
+
+def test_chinese_titles_may_hold_punctuation_after_a_separator() -> None:
+    headings = [
+        "第一章 你是谁？",
+        "第二章 天下，我来了",
+        "第三章：快跑！",
+        "第四章 他说“不”",
+        "第五章 开始；结束",
+    ]
+    text = "\n\n".join(f"{heading}\n正文内容在这里。" for heading in headings)
+    assert [chapter.title for chapter in split_chapters(text)] == headings
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "第三章 是全书最好的一章，他说。",
+        "第三章，他终于明白了一切",
+        "第三章里他终于明白了，原来如此",
+        "第三章 他走进了屋子，看见桌上放着一封信，信封上写着自己的名字，心里一惊，连忙拆开来看",
+        "第二节 课，老师走进了教室",
+    ],
+)
+def test_chinese_prose_about_a_chapter_is_not_a_heading(line: str) -> None:
+    assert not is_chapter_heading(line)

@@ -22,7 +22,7 @@ from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import JobMode, is_terminal
 from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.rq_queue import RQ_QUEUE_NAME
-from app.workers.rq_failure import handle_worker_exception
+from app.workers.rq_failure import handle_work_horse_killed, handle_worker_exception
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +133,7 @@ def _run_worker(settings: Settings) -> None:
         queues,
         connection=connection,
         exception_handlers=[handle_worker_exception],
+        work_horse_killed_handler=handle_work_horse_killed,
     ).work()
 
 

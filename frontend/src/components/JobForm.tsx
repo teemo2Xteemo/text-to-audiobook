@@ -179,6 +179,7 @@ export function JobForm({
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
   const [confirmedCandidate, setConfirmedCandidate] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -187,8 +188,8 @@ export function JobForm({
   function handleModeChange(nextMode: JobMode) {
     if (nextMode === mode) return;
     if (nextMode === "narrate") {
-      if (sourceLanguage !== AUTO_SOURCE_LANGUAGE && narrateLanguages.includes(sourceLanguage)) {
-        // Retain sourceLanguage
+      if (sourceLanguage === AUTO_SOURCE_LANGUAGE || narrateLanguages.includes(sourceLanguage)) {
+        // Retain sourceLanguage. Auto reads the text in the language it is written in.
       } else if (targetLanguage && narrateLanguages.includes(targetLanguage)) {
         setSourceLanguage(targetLanguage);
       } else {
@@ -328,7 +329,15 @@ export function JobForm({
   );
 
   const metrics = useMemo(() => estimateTextMetrics(text), [text]);
-  const isSubtitleInput = metrics.isSrt || /\.(srt|vtt)$/i.test(file?.name ?? "");
+  const isSubtitleInput =
+    metrics.isSrt ||
+    /\.(srt|vtt)$/i.test(file?.name ?? "") ||
+    detectedDocumentFormat === "srt" ||
+    detectedDocumentFormat === "vtt";
+  const assError =
+    mode !== "subtitle" && (/\.ass$/i.test(file?.name ?? "") || detectedDocumentFormat === "ass")
+      ? "ASS subtitles can only be used with Translate only. Switch the mode or upload .srt or .vtt."
+      : null;
   const maxUploadBytes = capabilities.limits?.max_upload_bytes ?? MAX_FILE_SIZE_BYTES;
   const pasteByteLength = useMemo(() => {
     // UTF-8 is at most 3 bytes per UTF-16 code unit. Skip the scan while the
@@ -355,10 +364,6 @@ export function JobForm({
   }, [capabilities.translation_profiles]);
 
   useEffect(() => {
-    if (mode !== "subtitle") {
-      setDetectedDocumentFormat(null);
-      return;
-    }
     let cancelled = false;
     async function sniff() {
       const sample = file ? await readFileSample(file) : text;
@@ -371,7 +376,7 @@ export function JobForm({
     return () => {
       cancelled = true;
     };
-  }, [mode, file, text]);
+  }, [file, text]);
 
   useEffect(() => {
     setVoiceId((current) => {
@@ -383,6 +388,13 @@ export function JobForm({
   }, [targetVoices]);
 
   useEffect(() => {
+    function failAnalysis(error: unknown) {
+      // An old result would describe another text.
+      setAnalysis(null);
+      setAnalysisError(toApiError(error).message);
+      setIsAnalyzing(false);
+    }
+
     if (file) {
       let active = true;
       setIsAnalyzing(true);
@@ -390,12 +402,13 @@ export function JobForm({
         .then((res) => {
           if (active) {
             setAnalysis(res);
+            setAnalysisError(null);
             setIsAnalyzing(false);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (active) {
-            setIsAnalyzing(false);
+            failAnalysis(error);
           }
         });
       return () => {
@@ -406,6 +419,7 @@ export function JobForm({
     const trimmed = text.trim();
     if (!trimmed || pasteByteLength > maxUploadBytes) {
       setAnalysis(null);
+      setAnalysisError(null);
       setIsAnalyzing(false);
       return;
     }
@@ -413,26 +427,17 @@ export function JobForm({
     let active = true;
     const timer = setTimeout(() => {
       setIsAnalyzing(true);
-      const sampleText = trimmed.length > 20000 ? trimmed.slice(0, 20000) : trimmed;
-      analyze({ text: sampleText })
+      analyze({ text: trimmed })
         .then((res) => {
           if (active) {
-            if (trimmed.length > 20000) {
-              const ratio = trimmed.length / sampleText.length;
-              setAnalysis({
-                ...res,
-                duration_estimate_seconds: Math.round(res.duration_estimate_seconds * ratio * 10) / 10,
-                process_time_estimate_seconds: Math.round(res.process_time_estimate_seconds * ratio * 10) / 10,
-              });
-            } else {
-              setAnalysis(res);
-            }
+            setAnalysis(res);
+            setAnalysisError(null);
             setIsAnalyzing(false);
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (active) {
-            setIsAnalyzing(false);
+            failAnalysis(error);
           }
         });
     }, 400);
@@ -589,7 +594,7 @@ export function JobForm({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || disabled || pasteError) {
+    if (!ready || disabled || pasteError || assError) {
       return;
     }
     const lockedFormat =
@@ -1170,7 +1175,7 @@ export function JobForm({
               onChange={(event) => handleFileChange(event.target.files?.[0] ?? null)}
             />
 
-            {fileError ? (
+            {(fileError ?? assError) ? (
               <div
                 className="upload-error-msg"
                 role="alert"
@@ -1180,7 +1185,7 @@ export function JobForm({
                   marginTop: "0.5rem",
                 }}
               >
-                {fileError}
+                {fileError ?? assError}
               </div>
             ) : null}
 
@@ -1193,6 +1198,11 @@ export function JobForm({
           </div>
 
           {/* Analysis & Preview Panel */}
+          {analysisError && !isAnalyzing ? (
+            <p role="alert" className="alert-banner alert-error">
+              Could not analyze the text: {analysisError}
+            </p>
+          ) : null}
           {(analysis || isAnalyzing) && (
             <div className="analysis-panel" aria-label="Text analysis summary">
               <div className="analysis-header">
@@ -1277,7 +1287,10 @@ export function JobForm({
                   {(analysis.needs_confirmation || analysis.confidence < 0.7) && confirmedCandidate !== sourceLanguage && (
                     <div role="alert" className="confidence-warning-banner">
                       <div className="warning-text">
-                        Low language detection confidence ({Math.round(analysis.confidence * 100)}%). Please confirm the language:
+                        {analysis.confidence < 0.7
+                          ? `Low language detection confidence (${Math.round(analysis.confidence * 100)}%).`
+                          : "The text is too short to be sure of its language."}{" "}
+                        Please confirm the language:
                       </div>
                       {analysis.candidates && analysis.candidates.length > 0 && (
                         <div className="candidate-language-chips">
@@ -1338,7 +1351,7 @@ export function JobForm({
           )}
         </div>
 
-        <button type="submit" className="btn-generate" disabled={!ready || pasteError !== null}>
+        <button type="submit" className="btn-generate" disabled={!ready || pasteError !== null || assError !== null}>
           <svg
             className="btn-icon"
             viewBox="0 0 24 24"

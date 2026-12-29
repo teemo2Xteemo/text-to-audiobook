@@ -29,6 +29,7 @@ from app.application.pipeline.edge_fallback import (
     stamp_edge_on_unfinished,
 )
 from app.application.pipeline.parse import is_srt_document, strip_srt
+from app.application.pipeline.parse_srt import find_unreadable_timecode
 from app.application.pipeline.subtitle_formats import detect_document_format
 from app.application.pipeline.tts import resolve_voice
 from app.domain.audio import SPEED_DEFAULT, ensure_valid_speed
@@ -159,6 +160,8 @@ class JobService:
             raise DomainError(ErrorType.INVALID_INPUT, "text is required")
         if not subtitle:
             _reject_ass_outside_subtitle_mode(text, command.source_filename)
+        if is_srt_document(text):
+            _reject_unreadable_timecode(text)
         if subtitle:
             output_format = OutputFormat.MP3
             voice = None
@@ -603,7 +606,7 @@ class JobService:
         return m4b_path(self._job_directory(job_id))
 
     def m4b_download_name(self, job: Job) -> str:
-        return f"{book_title(job)}.m4b"
+        return self.download_name(job, ".m4b")
 
     def _m4b_store(self, job_id: str) -> M4bStateStore:
         if self._m4b_state_factory is None:
@@ -929,36 +932,49 @@ class JobService:
                     extra={"job_id": job.id, "chunk_id": None},
                 )
                 continue
-            if job.status is JobStatus.QUEUED:
-                updated = replace(job, handled_rq_id=None)
-            else:
-                if job.recovery_attempts >= self._max_recovery_attempts:
-                    await self.mark_failed(
-                        job.id,
-                        ErrorType.WORKER_FAILED,
-                        "job exceeded max crash recovery attempts",
-                    )
-                    continue
-                # A new boot is a new execution. Drop the previous timeout token
-                # and reuse this run_count so we do not enqueue process-…-r0 again.
-                updated = replace(
-                    job,
-                    recovery_attempts=job.recovery_attempts + 1,
-                    handled_rq_id=None,
-                )
-            await self._jobs.save(updated)
-            await self._queue.enqueue(updated.id, run_count=updated.run_count)
-            recovered.append(job.id)
-            logger.info(
-                "job_recovered",
-                extra={
-                    "job_id": job.id,
-                    "chunk_id": None,
-                    "recovery_attempts": updated.recovery_attempts,
-                    "status": job.status.value,
-                },
-            )
+            if await self._recover(job, count=job.status is not JobStatus.QUEUED):
+                recovered.append(job.id)
         return recovered
+
+    async def recover_killed(self, job_id: str) -> None:
+        """Run a job again after the process that ran it was killed.
+
+        Every kill counts, also one before the first status change: a job that is
+        too big for the memory would otherwise be tried for ever.
+        """
+        job = await self._filesystem().get_job(job_id)
+        if job is not None and not is_terminal(job.status):
+            await self._recover(job, count=True, keep_running=True)
+
+    async def _recover(self, job: Job, *, count: bool, keep_running: bool = False) -> bool:
+        if count and job.recovery_attempts >= self._max_recovery_attempts:
+            await self.mark_failed(
+                job.id,
+                ErrorType.WORKER_FAILED,
+                "job exceeded max crash recovery attempts",
+            )
+            return False
+        # This is a new execution. Drop the previous timeout token and reuse this
+        # run_count so we do not enqueue process-…-r0 again.
+        updated = replace(
+            job,
+            recovery_attempts=job.recovery_attempts + (1 if count else 0),
+            handled_rq_id=None,
+        )
+        await self._jobs.save(updated)
+        await self._queue.enqueue(
+            updated.id, run_count=updated.run_count, keep_running=keep_running
+        )
+        logger.info(
+            "job_recovered",
+            extra={
+                "job_id": job.id,
+                "chunk_id": None,
+                "recovery_attempts": updated.recovery_attempts,
+                "status": job.status.value,
+            },
+        )
+        return True
 
     def output_audio_path(self, job: Job) -> Path:
         return self._job_directory(job.id) / f"output.{job.output_format.value}"
@@ -996,6 +1012,9 @@ class JobService:
         if not path.is_relative_to(directory):
             raise DomainError(ErrorType.INVALID_INPUT, "invalid chapter path")
         return path
+
+    def download_name(self, job: Job, suffix: str) -> str:
+        return f"{book_title(job)}{suffix}"
 
     def chapter_download_name(self, job: Job, ordinal: int, title: str, total: int) -> str:
         return display_filename(ordinal, title, job.output_format.value, total=total)
@@ -1084,6 +1103,16 @@ def sanitize_source_name(filename: str | None) -> str | None:
     cleaned = _UNSAFE_NAME.sub("_", stem)
     cleaned = re.sub(r"_+", "_", cleaned).strip("._")[:80]
     return cleaned or None
+
+
+def _reject_unreadable_timecode(text: str) -> None:
+    broken = find_unreadable_timecode(text)
+    if broken is not None:
+        number, line = broken
+        raise DomainError(
+            ErrorType.INVALID_INPUT,
+            f"line {number} of the subtitle has a timecode that cannot be read: {line[:60]}",
+        )
 
 
 def _reject_ass_outside_subtitle_mode(text: str, filename: str | None) -> None:

@@ -7,6 +7,9 @@ import {
   stepVisualState,
 } from "../lib/jobUi";
 
+/** Focus moves here after Generate, because the form it was in is turned off. */
+export const PROGRESS_HEADING_ID = "job-progress-heading";
+
 type JobProgressProps = {
   job: JobStatusResponse;
   onContinueWithEdge?: () => void;
@@ -32,13 +35,22 @@ export function JobProgress({
   );
   const percent = computeProgressPercent(job.status, job.chunk_current, job.chunk_total);
   const steps = pipelineStepsForMode(job.mode);
+  // ``stage`` is only "failed" for a failed job.
+  const stage = job.error_stage ?? job.stage;
+  const announcement =
+    job.status === "failed" ? "Failed" : steps.find((step) => step.key === job.status)?.label;
 
   return (
-    <section className="panel progress-panel" aria-live="polite">
+    <section className="panel progress-panel">
+      <p className="sr-only" role="status">
+        {announcement}
+      </p>
       <div className="panel-header">
         <div>
           <span className="section-eyebrow">Step 2 · Live Pipeline</span>
-          <h2>Progress</h2>
+          <h2 id={PROGRESS_HEADING_ID} tabIndex={-1}>
+            Progress
+          </h2>
         </div>
         <span className={`status-pill status-pill-${job.status}`}>
           <span className="status-dot" aria-hidden="true" />
@@ -49,7 +61,7 @@ export function JobProgress({
       <div className="progress-bar-container">
         <div className="progress-meta-row">
           <p className="muted stage-readout">
-            Stage: {job.stage}
+            Stage: {stage}
             {job.chunk_total > 0
               ? ` · chunks ${job.chunk_current}/${job.chunk_total}`
               : null}
@@ -80,7 +92,7 @@ export function JobProgress({
 
       <ol className="pipeline-stepper" aria-label="Pipeline stages">
         {steps.map((step, index) => {
-          const state = stepVisualState(job.status, job.stage, step.key);
+          const state = stepVisualState(job.status, stage, step.key);
           return (
             <li key={step.key} className={`step-item step-${state}`}>
               <span className="step-indicator" aria-hidden="true">

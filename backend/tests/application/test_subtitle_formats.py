@@ -194,3 +194,33 @@ def test_srt_separator_with_spaces_still_splits_cues() -> None:
     assert doc is not None
     assert [(cue.start_ms, cue.text) for cue in doc.cues] == [(1000, "Hello"), (3000, "World")]
     assert render_document(doc, [cue.raw for cue in doc.cues]) == source
+
+
+def _translate(source: str) -> str:
+    doc = parse_document(source)
+    assert doc is not None
+    return render_document(
+        doc, [f"T:{cue.text}" if cue.translatable else cue.raw for cue in doc.cues]
+    )
+
+
+def test_malformed_srt_cues_are_repaired_and_translated() -> None:
+    source = (
+        "1\n00:00:01,000 -> 00:00:02,000\nOne\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\nTwo\n\nmore\n\n"
+        "3\n00:00:05,000 --> 00:00:06,000\nThree\n"
+        "4\n00:00:07,000 --> 00:00:08,000\nFour\n"
+    )
+    assert _translate(source) == (
+        "1\n00:00:01,000 --> 00:00:02,000\nT:One\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\nT:Two more\n\n"
+        "3\n00:00:05,000 --> 00:00:06,000\nT:Three\n\n"
+        "4\n00:00:07,000 --> 00:00:08,000\nT:Four\n"
+    )
+
+
+def test_vtt_translation_is_escaped() -> None:
+    source = "WEBVTT\n\n00:01.000 --> 00:02.000\na &lt;b&gt; &amp; c\n"
+    assert _translate(source).endswith("\nT:a &lt;b&gt; &amp; c\n")
+    written = write_timed_document(DocumentFormat.VTT, [(0, 1000, "a < b & c")])
+    assert "a &lt; b &amp; c" in written

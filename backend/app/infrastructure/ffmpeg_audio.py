@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from shutil import rmtree
@@ -173,7 +174,11 @@ class FFmpegAudioProcessor:
     ) -> AudioArtifact:
         if not sources:
             raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "cannot merge empty audio sources")
-        staging = destination.parent / ".m4b"
+        # One folder per build: the FFmpeg of a killed worker may still be writing the
+        # previous one, and two writers on one file make a broken book.
+        staging_root = destination.parent / ".m4b"
+        rmtree(staging_root, ignore_errors=True)
+        staging = staging_root / uuid.uuid4().hex
         staging.mkdir(parents=True, exist_ok=True)
         list_file = staging / "sources.txt"
         metadata_file = staging / "metadata.txt"
@@ -198,7 +203,7 @@ class FFmpegAudioProcessor:
             await run_ffmpeg_argv(argv, timeout_seconds=timeout_seconds, on_line=_on_line)
             encoded.replace(destination)
         finally:
-            rmtree(staging, ignore_errors=True)
+            rmtree(staging_root, ignore_errors=True)
         return AudioArtifact(path=destination)
 
     def _resolved_executable(self) -> str:

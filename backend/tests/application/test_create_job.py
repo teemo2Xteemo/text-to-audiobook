@@ -1493,3 +1493,14 @@ def test_subtitle_create_stores_sanitised_source_name() -> None:
         )
     )
     assert job.source_name == "ep_01"
+
+
+def test_create_rejects_a_subtitle_with_an_unreadable_timecode() -> None:
+    service, store, _, _ = _service()
+    text = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n2\n00:00:03,000 --> 00:00\nLost line\n"
+    command = CreateJobCommand(source_language="en-US", target_language="ja-JP", text=text)
+    with pytest.raises(DomainError) as caught:
+        asyncio.run(service.create(command))
+    assert caught.value.error_type is ErrorType.INVALID_INPUT
+    assert "line 6" in caught.value.message
+    assert not store.jobs

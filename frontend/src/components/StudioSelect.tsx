@@ -172,6 +172,12 @@ export function StudioSelect({
   return (
     <div
       ref={containerRef}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && !event.currentTarget.contains(next)) {
+          setOpen(false);
+        }
+      }}
       className={`studio-select-field ${open ? "studio-select-open" : ""} ${
         disabled ? "studio-select-disabled" : ""
       }`}
@@ -195,7 +201,8 @@ export function StudioSelect({
               (event.key === "ArrowDown" && event.altKey)
             ) {
               event.preventDefault();
-              setOpen(true);
+              // The arrow keys already changed the value, so a second press only closes.
+              setOpen((current) => !current);
             }
           }}
         >

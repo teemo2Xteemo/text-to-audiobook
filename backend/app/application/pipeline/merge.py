@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from shutil import rmtree
@@ -20,7 +21,10 @@ async def merge_artifacts(
 ) -> AudioArtifact:
     """Merge next to ``destination`` and swap it in, so a reader or a failure
     never sees a half-written file."""
-    staged = destination.parent / _STAGING_DIRECTORY / destination.name
+    staging_root = destination.parent / _STAGING_DIRECTORY
+    # The FFmpeg of a killed worker may still be writing, so never reuse its file.
+    rmtree(staging_root, ignore_errors=True)
+    staged = staging_root / uuid.uuid4().hex / destination.name
     try:
         await audio.merge(
             sources,
@@ -37,4 +41,4 @@ async def merge_artifacts(
     except Exception as exc:
         raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "audio merge failed") from exc
     finally:
-        rmtree(staged.parent, ignore_errors=True)
+        rmtree(staging_root, ignore_errors=True)

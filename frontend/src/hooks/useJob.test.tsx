@@ -48,6 +48,15 @@ describe("useJob poll retry", () => {
     return { hook, fetchMock };
   }
 
+  /** One act per second, so that each render can plan the next poll. */
+  async function passSeconds(seconds: number) {
+    for (let second = 0; second < seconds; second += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    }
+  }
+
   it("fails immediately on 404 and does not keep polling", async () => {
     const { hook, fetchMock } = await submitAndPoll([
       createdJob(),
@@ -72,37 +81,43 @@ describe("useJob poll retry", () => {
     expect(fetchMock.mock.calls.length).toBe(callsAfterSubmit + 1);
   });
 
-  it("errors on the third consecutive 500 and resets the counter after success", async () => {
+  it("keeps polling through a long outage and says that it is reconnecting", async () => {
+    const down = () => jsonResponse({ error_type: "INTERNAL_ERROR", message: "down" }, 500);
     const { hook } = await submitAndPoll([
       createdJob(),
       jsonResponse(queuedJob()),
-      jsonResponse({ error_type: "INTERNAL_ERROR", message: "down" }, 500),
+      ...Array.from({ length: 6 }, down),
+      ...Array.from({ length: 40 }, () =>
+        jsonResponse(queuedJob({ status: "translating", stage: "translating" })),
+      ),
+    ]);
+    expect(hook.result.current.reconnecting).toBe(false);
+
+    await passSeconds(15);
+    expect(hook.result.current.status).toBe("loading");
+    expect(hook.result.current.reconnecting).toBe(true);
+
+    await passSeconds(30);
+    expect(hook.result.current.reconnecting).toBe(false);
+    if (hook.result.current.status === "loading") {
+      expect(hook.result.current.job?.status).toBe("translating");
+    }
+  });
+
+  it("follows a created job even when the first read fails", async () => {
+    const { hook } = await submitAndPoll([
+      createdJob(),
       jsonResponse({ error_type: "INTERNAL_ERROR", message: "down" }, 500),
       jsonResponse(queuedJob({ status: "translating", stage: "translating" })),
-      jsonResponse({ error_type: "INTERNAL_ERROR", message: "down" }, 500),
-      jsonResponse({ error_type: "INTERNAL_ERROR", message: "down" }, 500),
-      jsonResponse({ error_type: "INTERNAL_ERROR", message: "down" }, 500),
     ]);
-
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
-      });
-      expect(hook.result.current.status).toBe("loading");
-    }
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
     expect(hook.result.current.status).toBe("loading");
-
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
     });
-    expect(hook.result.current.status).toBe("error");
-    if (hook.result.current.status === "error") {
-      expect(hook.result.current.error.status).toBe(500);
+    if (hook.result.current.status === "loading") {
+      expect(hook.result.current.job?.status).toBe("translating");
     }
+    expect(hook.result.current.status).toBe("loading");
   });
 
   it("retries a 429 poll and keeps the job running", async () => {

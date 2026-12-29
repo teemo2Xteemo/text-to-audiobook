@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import signal
+from contextlib import suppress
 from typing import Any
 
 from rq.timeouts import JobTimeoutException
@@ -11,7 +14,7 @@ from rq.timeouts import JobTimeoutException
 from app.config.factory import ProviderConfigurationError, build_job_service
 from app.config.settings import Settings
 from app.domain.errors import DomainError, ErrorType
-from app.infrastructure.rq_queue import RQ_PROCESS_JOB
+from app.infrastructure.rq_queue import RQ_BUILD_M4B, RQ_PROCESS_CHAPTERS, RQ_PROCESS_JOB
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +70,38 @@ def handle_worker_exception(job: Any, exc_type: Any, exc_value: Any, traceback: 
     if str(getattr(job, "func_name", RQ_PROCESS_JOB)) != RQ_PROCESS_JOB:
         return  # Other tasks report through their own ``on_failure``.
     handle_rq_failure(job, None, exc_type, exc_value, traceback)
+
+
+def handle_work_horse_killed(job: Any, retpid: int, ret_val: int, rusage: Any) -> None:
+    """The process that ran the task died without a word, for example out of memory.
+
+    RQ runs no ``on_failure`` callback then, so the job would keep its last status
+    until the next worker boot.
+    """
+    del ret_val, rusage
+    _kill_leftover_children(retpid)
+    task = str(getattr(job, "func_name", RQ_PROCESS_JOB))
+    if task == RQ_PROCESS_CHAPTERS:
+        handle_chapters_failure(job, None, None, None, None)
+        return
+    if task == RQ_BUILD_M4B:
+        handle_m4b_failure(job, None, None, None, None)
+        return
+    job_id = _domain_job_id(job)
+    if not job_id:
+        return
+    try:
+        asyncio.run(build_job_service(Settings()).recover_killed(job_id))
+    except Exception:
+        logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
+
+
+def _kill_leftover_children(retpid: int) -> None:
+    """The task led its own process group, so its FFmpeg is still in it."""
+    if retpid <= 0:
+        return
+    with suppress(OSError):
+        os.killpg(retpid, signal.SIGKILL)
 
 
 def _apply(job: Any, exc_type: Any, exc_value: Any) -> None:

@@ -178,4 +178,30 @@ describe("StudioSelect", () => {
     await user.click(screen.getByText("English (US) (en-US)"));
     expect(screen.queryByPlaceholderText("Filter language...")).toBeNull();
   });
+
+  it("closes on a second Enter and when focus moves on", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <StudioSelect
+          id="fmt"
+          label="Format"
+          value="en-US"
+          options={sampleOptions.slice(0, 3)}
+          onChange={() => undefined}
+        />
+        <button type="button">After</button>
+      </>,
+    );
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "After" })).toHaveFocus();
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
 });

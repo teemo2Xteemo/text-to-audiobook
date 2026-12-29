@@ -69,6 +69,7 @@ describe("App", () => {
     await user.type(screen.getByLabelText("Paste story"), "Once upon a time");
     await user.click(screen.getByRole("button", { name: "Generate" }));
     expect(await screen.findByText("Waiting in queue")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Progress" })).toHaveFocus();
     expect(
       await screen.findByText("Translating 12/35", undefined, { timeout: 3000 }),
     ).toBeInTheDocument();
@@ -77,6 +78,21 @@ describe("App", () => {
     });
     expect(player).toHaveAttribute("src", `/api/jobs/${JOB_ID}/audio`);
     expect(sessionStorage.getItem(LAST_JOB_STORAGE_KEY)).toBe(JOB_ID);
+  });
+
+  it("pauses the other players when one starts", async () => {
+    mockFetch(() => jsonResponse(capabilitiesFixture));
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue(undefined);
+    render(<App />);
+    const [first, second] = [0, 1].map(() =>
+      document.body.appendChild(document.createElement("audio")),
+    );
+    first.dispatchEvent(new Event("play"));
+    expect(pause.mock.contexts).toContain(second);
+    expect(pause.mock.contexts).not.toContain(first);
+    first.remove();
+    second.remove();
+    pause.mockRestore();
   });
 
   it("shows a translation download for a completed subtitle job", async () => {

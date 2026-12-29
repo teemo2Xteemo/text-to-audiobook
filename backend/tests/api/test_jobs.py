@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1715,3 +1716,80 @@ def test_unheaded_narrate_and_srt_keep_the_single_download(
     assert aligned["subtitles_url"] == f"/api/jobs/{aligned_id}/subtitles"
     assert jobs_client.get(f"/api/jobs/{aligned_id}/chapters.zip").status_code == 409
     assert jobs_client.get(f"/api/jobs/{aligned_id}/audio").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/api/jobs", "/api/analyze", "/api/detect-language"])
+def test_text_with_a_lone_surrogate_is_invalid_input(jobs_client: TestClient, path: str) -> None:
+    body = json.dumps({**VALID_BODY, "text": "broken \ud83d emoji"})
+    response = jobs_client.post(path, content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 400
+    assert response.json()["error_type"] == ErrorType.INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Em an com chua", True),
+        ("Hi", True),
+        ("The old lighthouse keeper climbed the stairs every single night.", False),
+        ("这是一段中文句子，内容足够清楚。", False),
+    ],
+)
+def test_short_text_asks_to_confirm_the_language(
+    client: TestClient, text: str, expected: bool
+) -> None:
+    response = client.post("/api/analyze", json={"text": text})
+    assert response.status_code == 200
+    assert response.json()["needs_confirmation"] is expected
+
+
+def test_downloads_are_named_after_the_uploaded_file(
+    jobs_client: TestClient,
+    memory: tuple[JobService, InMemoryJobStore, InMemorySourceStorage, InMemoryQueue],
+    tmp_path: Path,
+) -> None:
+    from app.domain.chapters import ChapterRecord, ChapterStatus
+
+    _, store, _, _ = memory
+    job_id = jobs_client.post("/api/jobs", json=VALID_BODY).json()["job_id"]
+    job = asyncio.run(store.get(job_id))
+    assert job is not None
+    asyncio.run(store.save(replace(job, status=JobStatus.COMPLETED, source_name="Truyện_Kiều")))
+    directory = tmp_path / "jobs" / job_id
+    (directory / "chapters").mkdir(parents=True, exist_ok=True)
+    (directory / "output.mp3").write_bytes(b"mp3!")
+    (directory / "chapters" / "0001.mp3").write_bytes(b"mp3!")
+    _save_manifest(
+        tmp_path,
+        job_id,
+        [
+            ChapterRecord(
+                ordinal=1,
+                kind="chapter",
+                chapter_number=1,
+                title_source="One",
+                title="One",
+                chunk_first=1,
+                chunk_last=1,
+                status=ChapterStatus.READY,
+            )
+        ],
+    )
+    name = quote("Truyện Kiều")
+    audio = jobs_client.get(f"/api/jobs/{job_id}/audio")
+    assert f"{name}.mp3" in audio.headers["content-disposition"]
+    zipped = jobs_client.get(f"/api/jobs/{job_id}/chapters.zip")
+    assert f"{name}%20chapters.zip" in zipped.headers["content-disposition"]
+
+
+def test_failed_status_names_the_stage_that_failed(
+    jobs_client: TestClient,
+    memory: tuple[JobService, InMemoryJobStore, InMemorySourceStorage, InMemoryQueue],
+) -> None:
+    _, store, _, _ = memory
+    created = jobs_client.post("/api/jobs", json=VALID_BODY).json()
+    job = asyncio.run(store.get(created["job_id"]))
+    assert job is not None
+    asyncio.run(store.save(replace(job, status=JobStatus.FAILED, error_stage="generating_audio")))
+    body = jobs_client.get(f"/api/jobs/{job.id}").json()
+    assert body["error_stage"] == "generating_audio"

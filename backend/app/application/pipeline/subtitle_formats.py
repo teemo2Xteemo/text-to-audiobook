@@ -15,6 +15,9 @@ from app.application.pipeline.parse import is_srt_document
 from app.application.pipeline.parse_srt import (
     format_srt_timecode,
     is_sound_effect_line,
+    is_strict_timecode_line,
+    is_vtt_comment,
+    is_vtt_text,
     parse_timecode_line,
 )
 from app.domain.subtitles import SUBTITLE_FORMATS, CueSlot, DocumentFormat, SubtitleDocument
@@ -94,7 +97,7 @@ def render_document(doc: SubtitleDocument, texts: Sequence[str]) -> str:
         if isinstance(part, str):
             rendered.append(part)
             continue
-        rendered.append(_render_cue(part, texts[cue_index]))
+        rendered.append(_render_cue(part, texts[cue_index], doc.format))
         cue_index += 1
     return "".join(rendered)
 
@@ -111,7 +114,7 @@ def write_timed_document(fmt: DocumentFormat, cues: Sequence[tuple[int, int, str
         return "\n".join(blocks)
     if fmt is DocumentFormat.VTT:
         blocks = [
-            f"{_format_vtt_timecode(start)} --> {_format_vtt_timecode(end)}\n{text}\n"
+            f"{_format_vtt_timecode(start)} --> {_format_vtt_timecode(end)}\n{_escape_vtt(text)}\n"
             for start, end, text in cues
         ]
         return "WEBVTT\n\n" + "\n".join(blocks)
@@ -157,6 +160,8 @@ def _parse_timed(text: str, fmt: DocumentFormat) -> SubtitleDocument:
     parts: list[str | CueSlot] = []
     # A separator line may hold stray spaces or tabs. It still ends the cue.
     blocks = re.split(r"(\n(?:[ \t]*\n)+)", text)
+    vtt = fmt is DocumentFormat.VTT
+    after_cue = False
     index = 0
     while index < len(blocks):
         content = blocks[index]
@@ -166,17 +171,20 @@ def _parse_timed(text: str, fmt: DocumentFormat) -> SubtitleDocument:
             if separator:
                 parts.append(separator)
             continue
-        if _keep_block_raw(content, vtt=fmt is DocumentFormat.VTT):
-            parts.append(content)
+        cues = [] if _keep_block_raw(content, vtt=vtt) else _parse_cue_block(content, vtt=vtt)
+        if cues:
+            for position, (prefix, slot) in enumerate(cues):
+                if position:
+                    parts.append("\n")  # The blank line that was missing between the cues.
+                parts.extend((prefix, slot))
+        elif after_cue and not _keep_block_raw(content, vtt=vtt) and not content.strip().isdigit():
+            # A blank line inside a cue: the text after it belongs to the same cue.
+            gap, last = parts.pop(), parts.pop()
+            assert isinstance(gap, str) and isinstance(last, CueSlot)
+            parts.append(_make_slot(last.start_ms, last.end_ms, f"{last.raw}{gap}{content}"))
         else:
-            parsed = _parse_cue_block(content)
-            if parsed is None:
-                parts.append(content)
-            else:
-                prefix, slot = parsed
-                if prefix:
-                    parts.append(prefix)
-                parts.append(slot)
+            parts.append(content)
+        after_cue = isinstance(parts[-1], CueSlot)
         if separator:
             parts.append(separator)
     return SubtitleDocument(format=fmt, parts=tuple(parts))
@@ -185,38 +193,34 @@ def _parse_timed(text: str, fmt: DocumentFormat) -> SubtitleDocument:
 def _keep_block_raw(content: str, *, vtt: bool) -> bool:
     if not vtt:
         return False
-    first = content.lstrip("\ufeff").lstrip("\n").split("\n", 1)[0].strip().upper()
-    if first.startswith(("NOTE", "STYLE", "REGION")):
-        return True
-    if first.startswith("WEBVTT") and "-->" not in content:
-        return True
-    return False
+    first = content.lstrip("\ufeff").lstrip("\n").split("\n", 1)[0].strip()
+    return is_vtt_comment(first) or (is_vtt_text(first) and "-->" not in content)
 
 
-def _parse_cue_block(block: str) -> tuple[str, CueSlot] | None:
-    lines = block.split("\n")
-    tc_index: int | None = None
-    timing: tuple[int, int] | None = None
-    for index, line in enumerate(lines):
-        if "-->" not in line:
-            continue
-        parsed = parse_timecode_line(line)
-        if parsed is None:
-            continue
-        tc_index = index
-        timing = parsed
-        break
-    if tc_index is None or timing is None:
-        return None
-    cursor = 0
-    for index, line in enumerate(lines):
-        if index == tc_index:
-            end = cursor + len(line)
-            if end < len(block) and block[end] == "\n":
-                end += 1
-            return block[:end], _make_slot(timing[0], timing[1], block[end:])
-        cursor += len(line) + 1
-    return None
+def _parse_cue_block(block: str, *, vtt: bool) -> list[tuple[str, CueSlot]]:
+    """``(text before the cue's words, cue)`` pairs. More than one if a blank line is missing."""
+    lines = re.findall(r"[^\n]*\n|[^\n]+", block)
+    timings = [parse_timecode_line(line) for line in lines]
+    at = [index for index, timing in enumerate(timings) if timing is not None]
+    cues: list[tuple[str, CueSlot]] = []
+    start = 0
+    for position, index in enumerate(at):
+        timing = timings[index]
+        assert timing is not None
+        end = len(lines)
+        if position + 1 < len(at):
+            end = at[position + 1]
+            if end - 1 > index and lines[end - 1].strip().isdigit():
+                end -= 1
+        head = lines[index]
+        if not is_strict_timecode_line(head):
+            newline = "\n" if head.endswith("\n") else ""
+            stamp = _format_vtt_timecode if vtt else format_srt_timecode
+            head = f"{stamp(timing[0])} --> {stamp(timing[1])}{newline}"
+        prefix = "".join(lines[start:index]) + head
+        cues.append((prefix, _make_slot(*timing, "".join(lines[index + 1 : end]))))
+        start = end
+    return cues
 
 
 def _parse_ass(text: str) -> SubtitleDocument:
@@ -332,15 +336,22 @@ def _make_slot(start_ms: int, end_ms: int, raw: str, *, track: str = "") -> CueS
     )
 
 
-def _render_cue(slot: CueSlot, text: str) -> str:
+def _render_cue(slot: CueSlot, text: str, fmt: DocumentFormat) -> str:
     if not slot.translatable or text == slot.raw:
         return slot.raw
     body = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    if fmt is DocumentFormat.VTT:
+        body = _escape_vtt(body)
     if slot.prefix and not body.startswith(slot.prefix):
         body = f"{slot.prefix}{body}"
     if slot.raw.endswith("\n"):
         body += "\n"
     return body
+
+
+def _escape_vtt(text: str) -> str:
+    """Cue text is parsed as markup by players, so ``<`` and ``&`` must be escaped."""
+    return html.escape(text, quote=False)
 
 
 def _format_vtt_timecode(ms: int) -> str:

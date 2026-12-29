@@ -81,7 +81,7 @@ describe("ChapterList", () => {
       "href",
       `/api/jobs/${JOB_ID}/chapters.zip`,
     );
-    const download = screen.getByRole("link", { name: "Download" });
+    const download = screen.getByRole("link", { name: /^Download Chương 1/ });
     expect(download).toHaveAttribute("href", `/api/jobs/${JOB_ID}/chapters/1/audio?download=1`);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -96,7 +96,7 @@ describe("ChapterList", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("heading", { name: /413/ })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Play" }));
+    await user.click(screen.getByRole("button", { name: /^Play / }));
     expect(screen.getByLabelText("Chapter audio")).toHaveAttribute(
       "src",
       `/api/jobs/${JOB_ID}/chapters/1/audio`,
@@ -219,11 +219,29 @@ describe("ChapterList", () => {
     it("plays the new file after a chapter was read again", async () => {
       stubChapters([page({ ...chapters.items[0], ordinal: 2, generation: 3 })]);
       render(<ChapterList job={failedJob()} />);
-      const links = await screen.findAllByRole("link", { name: "Download" });
+      const links = await screen.findAllByRole("link", { name: /^Download Chương/ });
       expect(links[1]).toHaveAttribute(
         "href",
         `/api/jobs/${JOB_ID}/chapters/1/audio?download=1&v=3`,
       );
     });
+  });
+
+  it("starts the chapter when Play is pressed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(chapters)));
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(
+      <ChapterList
+        job={queuedJob({ chapters_total: 800, chapters_ready: 412, chapters_url: "/chapters" })}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "Play Chương 1 Thiếu niên" }));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Chapter audio")).toHaveAttribute(
+      "src",
+      expect.stringContaining("/chapters/1/audio"),
+    );
+    expect(screen.getByRole("link", { name: "Download Chương 1 Thiếu niên" })).toBeInTheDocument();
   });
 });

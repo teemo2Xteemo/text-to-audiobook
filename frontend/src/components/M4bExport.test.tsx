@@ -44,7 +44,7 @@ describe("M4bExport", () => {
     ]);
     render(<M4bExport jobId={JOB_ID} revision={0} />);
     await user.click(await screen.findByRole("button", { name: "Build M4B" }));
-    expect(await screen.findByText("Building M4B… 0%")).toBeInTheDocument();
+    expect(await screen.findByText("M4B is waiting to start…")).toBeInTheDocument();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
     });

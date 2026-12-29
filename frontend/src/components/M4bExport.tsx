@@ -66,7 +66,11 @@ export function M4bExport({ jobId, revision }: M4bExportProps) {
   return (
     <div className="m4b-export">
       {building ? (
-        <span role="status">Building M4B… {Math.round(state.progress * 100)}%</span>
+        <span role="status">
+          {state.progress > 0
+            ? `Building M4B… ${Math.round(state.progress * 100)}%`
+            : "M4B is waiting to start…"}
+        </span>
       ) : null}
       {state.download_url ? (
         <a className="btn-download" href={playerSrc(apiBaseUrl(), state.download_url)} download>

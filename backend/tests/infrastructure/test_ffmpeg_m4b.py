@@ -95,3 +95,35 @@ def test_real_ffmpeg_writes_chapters_at_the_right_times(tmp_path: Path) -> None:
         "0003.mp3",
         "book.m4b",
     ]
+
+
+def test_a_new_build_never_writes_into_the_folder_of_an_orphaned_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FFmpeg can outlive a killed worker and keep writing its own output file."""
+    outputs: list[Path] = []
+
+    async def fake_run(argv: list[str], **_kwargs: object) -> None:
+        output = Path(argv[-1])
+        outputs.append(output)
+        output.write_bytes(b"m4b")
+
+    monkeypatch.setattr("app.infrastructure.ffmpeg_audio.run_ffmpeg_argv", fake_run)
+    leftover = tmp_path / "exports" / ".m4b" / "old" / "book.m4b"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"half")
+    destination = tmp_path / "exports" / "book.m4b"
+    for _ in range(2):
+        asyncio.run(
+            FFmpegAudioProcessor(executable="ffmpeg").export_m4b(
+                [tmp_path / "0001.mp3"],
+                [ChapterMark("One", 0, 1000)],
+                destination,
+                title="Book",
+                bitrate_kbps=64,
+                timeout_seconds=5,
+            )
+        )
+    assert outputs[0] != outputs[1]
+    assert destination.read_bytes() == b"m4b"
+    assert [path.name for path in destination.parent.iterdir()] == ["book.m4b"]
