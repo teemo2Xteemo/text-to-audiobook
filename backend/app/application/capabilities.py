@@ -101,16 +101,16 @@ class CapabilitiesService:
         )
 
     async def get(self, language: str | None = None) -> Capabilities:
-        await refresh_engine_voices(self._tts)
-        languages = _intersection_languages(self._translation, self._tts)
         # Checks run concurrently; each provider bounds its own probe (VieNeu: 5 s).
         names = list(self._tts_engines)
-        flags = await asyncio.gather(
+        _, *flags = await asyncio.gather(
+            refresh_engine_voices(self._tts),
             *(
                 engine_available(p) if (p := self._tts_engines[n]) is not None else _no()
                 for n in names
-            )
+            ),
         )
+        languages = _intersection_languages(self._translation, self._tts)
         infos: list[TtsEngineInfo] = []
         voices: list[Voice] = []
         for name, ok in zip(names, flags, strict=True):

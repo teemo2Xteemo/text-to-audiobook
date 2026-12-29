@@ -254,6 +254,9 @@ describe("jobUi", () => {
       expect(friendlyError("INVALID_INPUT", "bad chars").summary).toBe(
         "The provided input is invalid. Please check your text or file.",
       );
+      expect(
+        friendlyError("INVALID_INPUT", "tts provider rejected the request (HTTP 413)").summary,
+      ).toBe("The voice engine rejected part of the text. Try a different voice or engine.");
       expect(friendlyError("STORAGE_FAILED", "disk full").summary).toBe(
         "Failed to store or retrieve audio file.",
       );

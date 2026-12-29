@@ -73,11 +73,14 @@ def _progress_marker_reader(settings: Settings):
     return read
 
 
-def build_job_service(settings: Settings) -> JobService:
+def build_job_service(
+    settings: Settings, *, tts_engines: dict[str, TTSProvider | None] | None = None
+) -> JobService:
+    """``tts_engines`` lets the API share one set of providers (and their voice probes)."""
     filesystem, store, queue = _infrastructure(settings)
     provider, model = translation_pin_from_settings(settings)
     profiles = build_available_translation_profiles(settings)
-    engines = build_tts_engines(settings)
+    engines = tts_engines if tts_engines is not None else build_tts_engines(settings)
     default_engine = settings.tts_provider.strip().lower()
     return JobService(
         jobs=store,
@@ -345,9 +348,11 @@ def build_available_translation_profiles(settings: Settings) -> list[Translation
     return [replace(p, is_default=(i == matched_idx)) for i, p in enumerate(profiles)]
 
 
-def build_capabilities_service(settings: Settings) -> CapabilitiesService:
+def build_capabilities_service(
+    settings: Settings, *, tts_engines: dict[str, TTSProvider | None] | None = None
+) -> CapabilitiesService:
     translation = build_translation_provider(settings)
-    engines = build_tts_engines(settings)
+    engines = tts_engines if tts_engines is not None else build_tts_engines(settings)
     default_engine = settings.tts_provider.strip().lower()
     profiles = build_available_translation_profiles(settings)
     return CapabilitiesService(

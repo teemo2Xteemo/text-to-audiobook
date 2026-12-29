@@ -650,7 +650,7 @@ def test_get_job_service_caches_instance_on_app_state(
     service, _, _, _ = memory
     calls = 0
 
-    def _fake_build(settings: Settings) -> JobService:
+    def _fake_build(settings: Settings, **_: object) -> JobService:
         nonlocal calls
         del settings
         calls += 1
@@ -698,12 +698,12 @@ def test_get_tts_provider_caches_instance_on_app_state(
     calls = 0
     fake_tts = FakeTTSProvider()
 
-    def _fake_build(settings: Settings) -> FakeTTSProvider:
+    def _fake_build(settings: Settings) -> dict[str, FakeTTSProvider]:
         nonlocal calls
         calls += 1
-        return fake_tts
+        return {"fake": fake_tts}
 
-    monkeypatch.setattr("app.api.deps.build_tts_provider", _fake_build)
+    monkeypatch.setattr("app.api.deps.build_tts_engines", _fake_build)
     app = create_app(Settings(_env_file=None, storage_path=tmp_path))
     with TestClient(app) as client:
         client.post("/api/tts/preview", json={"text": "hello", "voice": "en-US-JennyNeural"})
@@ -1412,11 +1412,20 @@ def test_preview_with_vieneu_engine_returns_wav(tmp_path: Path) -> None:
     vieneu = VieneuTTSProvider(
         tmp_path / "t", base_url="http://v/v1", model="m", timeout_seconds=5, opener=opener
     )
-    body = {"text": "xin chao", "voice": "vieneu:Bao", "tts_engine": "vieneu"}
+    body = {"text": "xin chao", "voice": "vieneu:Bao", "tts_engine": "vieneu", "speed": 1.5}
     with _preview_app(tmp_path, {"vieneu": vieneu}) as client:
         res = client.post("/api/tts/preview", json=body)
     assert res.status_code == 200
     assert res.json()["mime_type"] == "audio/wav"
+    # The engine ignores speed, so the player has to apply it.
+    assert res.json()["playback_rate"] == 1.5
+
+
+def test_preview_playback_rate_is_one_when_engine_honours_speed(client: TestClient) -> None:
+    res = client.post(
+        "/api/tts/preview", json={"text": "hi", "voice": "fake-en-US-a", "speed": 1.5}
+    )
+    assert res.json()["playback_rate"] == 1.0
 
 
 def _save_manifest(tmp_path: Path, job_id: str, chapters: list) -> None:

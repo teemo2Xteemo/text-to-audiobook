@@ -158,6 +158,7 @@ export default function App() {
               capabilities={capabilities.data}
               disabled={busy}
               createErrorType={job.status === "error" && !job.job ? job.error.error_type : null}
+              createErrorMessage={job.status === "error" && !job.job ? job.error.message : null}
               onSubmit={(input) => void job.submit(input)}
             />
           ) : null}
