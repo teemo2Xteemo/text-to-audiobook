@@ -421,6 +421,8 @@ class UrllibOpenAIHttpClient:
         return parsed
 
 
+# Bump when the translate() prompt changes; it is part of the translation cache key.
+TRANSLATE_PROMPT_VERSION = 1
 # Bump when the normalize() prompt changes; it is part of the normalization cache key.
 NORMALIZE_PROMPT_VERSION = 1
 

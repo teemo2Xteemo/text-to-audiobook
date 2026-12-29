@@ -62,6 +62,8 @@ _BCP47_TO_TRANSLATEGEMMA: dict[str, tuple[str, str]] = {
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(sorted(_BCP47_TO_TRANSLATEGEMMA))
 
+# Bump when the prompt changes; it is part of the translation cache key.
+TRANSLATE_PROMPT_VERSION = 1
 _MAX_INPUT_CHARS = 8000
 _SOURCE_BEGIN = "<<<TRANSLATION_SOURCE_BEGIN>>>"
 _SOURCE_END = "<<<TRANSLATION_SOURCE_END>>>"

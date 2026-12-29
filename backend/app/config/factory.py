@@ -731,6 +731,19 @@ def tts_model_identity(settings: Settings) -> str:
     return tts
 
 
+def _translate_prompt_version(provider: str) -> int:
+    """1 for providers that send no prompt."""
+    if provider == "gemini":
+        from app.providers.translation import gemini as module
+    elif provider in ("groq", "openrouter"):
+        from app.providers.translation import openai_compatible as module
+    elif provider == "ollama":
+        from app.providers.translation import ollama as module
+    else:
+        return 1
+    return module.TRANSLATE_PROMPT_VERSION
+
+
 def cache_identity_from_settings(
     settings: Settings, *, normalizer_settings: Settings | None = None
 ) -> CacheIdentity:
@@ -756,6 +769,10 @@ def cache_identity_from_settings(
         translation_model = settings.openrouter_translation_model
     else:
         translation_model = "fake"
+    prompt_version = _translate_prompt_version(translation)
+    if prompt_version > 1:
+        # Version 1 has no suffix, so translations cached before versions existed stay valid.
+        translation_model = f"{translation_model}#prompt-v{prompt_version}"
     normalizer_source = _text_normalizer_settings(normalizer_settings or settings)
     normalizer_provider, normalizer_model = (
         translation_pin_from_settings(normalizer_source)
