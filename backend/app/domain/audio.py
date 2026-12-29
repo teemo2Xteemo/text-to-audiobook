@@ -35,6 +35,7 @@ class Voice:
     label: str = ""
     name: str = ""
     gender: str = ""
+    description: str = ""
     engine: str = ""
 
     def __post_init__(self) -> None:

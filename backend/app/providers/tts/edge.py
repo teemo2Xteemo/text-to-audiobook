@@ -263,7 +263,25 @@ def _to_voice(record: Mapping[str, Any]) -> Voice:
     short_name = str(record.get("ShortName", ""))
     locale = str(record.get("Locale", ""))
     label = str(record.get("FriendlyName") or short_name)
-    return Voice(id=short_name, language=locale, label=label)
+    return Voice(
+        id=short_name,
+        language=locale,
+        label=label,
+        gender=_gender(record.get("Gender")),
+        description=_personalities(record.get("VoiceTag")),
+    )
+
+
+def _gender(value: Any) -> str:
+    gender = str(value or "").strip().lower()
+    return gender if gender in {"female", "male"} else ""
+
+
+def _personalities(tag: Any) -> str:
+    values = tag.get("VoicePersonalities") if isinstance(tag, Mapping) else None
+    if not isinstance(values, (list, tuple)):
+        return ""
+    return ", ".join(v.strip() for v in values if isinstance(v, str) and v.strip())
 
 
 def _usable_record(record: Mapping[str, Any]) -> bool:

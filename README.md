@@ -240,7 +240,7 @@ curl -sS http://127.0.0.1:8000/api/capabilities
 **Fields:**
 - `languages`: Languages supported for translation (intersection of translation provider and TTS voices).
 - `narrate_languages`: Languages directly supported by the TTS provider for narration without translation.
-- `voices`: Available voices with `id`, `language`, and `label`. Filterable via query parameter: `?language=<bcp47>`.
+- `voices`: Available voices with `id`, `language`, `label`, `engine`, `gender` (`female`, `male`, or empty when the provider does not say) and `description`. Filterable via query parameter: `?language=<bcp47>`.
 - `translation_profiles`: Configured translation profiles (`id`, `provider`, `model`, `label`, `badge`, `description`, `is_default`, `supported_languages`).
 - `estimate_defaults`: Default duration calculation parameters (`chars_per_second`, `preview_wpm`).
 - `text_normalization`: `true` when `TEXT_NORMALIZER_PROVIDER` is set, so jobs may request `normalize_text`.
