@@ -42,7 +42,7 @@ from app.domain.chapters import (
     chapter_disk_name,
     display_filename,
 )
-from app.domain.errors import DomainError, ErrorType
+from app.domain.errors import ConflictError, DomainError, ErrorType, NotFoundError
 from app.domain.jobs import (
     Job,
     JobMode,
@@ -421,9 +421,9 @@ class JobService:
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         if job.status is not JobStatus.FAILED:
-            raise DomainError(ErrorType.INVALID_INPUT, "job cannot be retried")
+            raise ConflictError("job cannot be retried")
         self._reject_while_chapters_run(job_id)
         assert_legal_transition(job.status, JobStatus.QUEUED)
         failed, job = job, _fresh_run(job)
@@ -451,16 +451,16 @@ class JobService:
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         manifest = self.load_chapter_manifest(job_id)
         record = None if manifest is None else manifest.by_ordinal(ordinal)
         requests = self._chapter_requests(job_id)
         if record is None or requests is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "chapter not found")
+            raise NotFoundError("chapter not found")
         if not is_terminal(job.status):
-            raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
+            raise ConflictError("job is still running")
         if record.status is ChapterStatus.READY and not force and not record.merge_failed:
-            raise DomainError(ErrorType.INVALID_INPUT, "chapter is already ready")
+            raise ConflictError("chapter is already ready")
         # A second click keeps the request that may already be running.
         if ordinal not in {item.ordinal for item in requests.list()}:
             requests.save(
@@ -554,10 +554,10 @@ class JobService:
             return view
         manifest = self.load_chapter_manifest(job_id)
         if manifest is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job has no chapters")
+            raise ConflictError("job has no chapters")
         total, ready, _ = manifest.counts()
         if ready < total:
-            raise DomainError(ErrorType.INVALID_INPUT, "not every chapter is ready")
+            raise ConflictError("not every chapter is ready")
         store = self._m4b_store(job_id)
         building = M4bState(M4bStatus.BUILDING)
         store.save(building)
@@ -571,7 +571,7 @@ class JobService:
     async def m4b_view(self, job_id: str) -> M4bState:
         """The stored state, with a finished file checked against the chapters."""
         if await self._filesystem().get_job(job_id) is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         state = self._m4b_store(job_id).load()
         if state.status is not M4bStatus.READY:
             return state
@@ -606,7 +606,7 @@ class JobService:
     def _reject_while_chapters_run(self, job_id: str) -> None:
         # A job run that finds the lock taken gives up, and the job would stay queued.
         if self.waiting_chapters(job_id) or self._is_job_locked(job_id):
-            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
+            raise ConflictError("a chapter is still being generated")
 
     def edge_fallback_offered(self) -> bool:
         """True when the explicit per-chapter Edge button is enabled. Never automatic."""
@@ -636,14 +636,14 @@ class JobService:
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         if _edge_continue_already_queued(job):
             return job
         if not self.edge_fallback_offered():
-            raise DomainError(ErrorType.INVALID_INPUT, "edge fallback is not enabled")
+            raise ConflictError("edge fallback is not enabled")
         self._reject_unless_edge_continue(job)
         if self.waiting_chapters(job_id):
-            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
+            raise ConflictError("a chapter is still being generated")
         voice = await self._edge_voice_for(job)
         previous = ""
         with self._exclusive_job_lock(job_id) as held:
@@ -651,10 +651,10 @@ class JobService:
                 fresh = await self._filesystem().get_job(job_id)
                 if fresh is not None and _edge_continue_already_queued(fresh):
                     return fresh
-                raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
+                raise ConflictError("job is still running")
             current = await self._filesystem().get_job(job_id)
             if current is None:
-                raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+                raise NotFoundError("job not found")
             if _edge_continue_already_queued(current):
                 return current
             self._reject_unless_edge_continue(current)
@@ -695,13 +695,10 @@ class JobService:
         if _edge_continue_eligible(job, default_engine=self._default_tts_engine):
             return
         if _effective_engine(job, self._default_tts_engine) == EDGE_ENGINE:
-            raise DomainError(ErrorType.INVALID_INPUT, "job already uses Edge")
+            raise ConflictError("job already uses Edge")
         if job.status is JobStatus.FAILED and not is_tts_engine_failure(job):
-            raise DomainError(
-                ErrorType.INVALID_INPUT,
-                "job did not fail because of the voice engine",
-            )
-        raise DomainError(ErrorType.INVALID_INPUT, "job cannot continue with Edge")
+            raise ConflictError("job did not fail because of the voice engine")
+        raise ConflictError("job cannot continue with Edge")
 
     async def _edge_voice_for(self, job: Job) -> str:
         edge = self._tts_engines.get(EDGE_ENGINE)

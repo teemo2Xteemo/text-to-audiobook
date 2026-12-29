@@ -223,49 +223,14 @@ async def download_job_document(
     )
 
 
-_RETRY_CONFLICTS = frozenset(
-    {
-        "job cannot be retried",
-        "job is still running",
-        "chapter is already ready",
-        "a chapter is still being generated",
-    }
-)
-
-
 @router.post("/api/jobs/{job_id}/retry", status_code=202, response_model=JobCreatedResponse)
 async def retry_job(
     job_id: str,
     service: JobService = Depends(get_job_service),
 ) -> JobCreatedResponse:
     _require_uuid(job_id)
-    try:
-        retried = await service.retry(job_id)
-    except DomainError as exc:
-        if exc.error_type is ErrorType.INVALID_INPUT and exc.message == "job not found":
-            raise HTTPException(
-                status_code=404,
-                detail=envelope(ErrorType.INVALID_INPUT, "job not found"),
-            ) from exc
-        if exc.error_type is ErrorType.INVALID_INPUT and exc.message in _RETRY_CONFLICTS:
-            raise HTTPException(
-                status_code=409,
-                detail=envelope(ErrorType.INVALID_INPUT, exc.message),
-            ) from exc
-        raise
+    retried = await service.retry(job_id)
     return JobCreatedResponse(job_id=retried.id, status=retried.status)
-
-
-_CONTINUE_CONFLICTS = frozenset(
-    {
-        "job is still running",
-        "a chapter is still being generated",
-        "job cannot continue with Edge",
-        "job already uses Edge",
-        "edge fallback is not enabled",
-        "job did not fail because of the voice engine",
-    }
-)
 
 
 @router.post(
@@ -278,20 +243,7 @@ async def continue_with_edge(
     service: JobService = Depends(get_job_service),
 ) -> JobCreatedResponse:
     _require_uuid(job_id)
-    try:
-        continued = await service.continue_with_edge(job_id)
-    except DomainError as exc:
-        if exc.error_type is ErrorType.INVALID_INPUT and exc.message == "job not found":
-            raise HTTPException(
-                status_code=404,
-                detail=envelope(ErrorType.INVALID_INPUT, exc.message),
-            ) from exc
-        if exc.error_type is ErrorType.INVALID_INPUT and exc.message in _CONTINUE_CONFLICTS:
-            raise HTTPException(
-                status_code=409,
-                detail=envelope(ErrorType.INVALID_INPUT, exc.message),
-            ) from exc
-        raise
+    continued = await service.continue_with_edge(job_id)
     return JobCreatedResponse(job_id=continued.id, status=continued.status)
 
 
@@ -410,20 +362,9 @@ async def retry_chapter(
     """Retry a failed chapter, or read a ready one again with ``force``."""
     _require_uuid(job_id)
     options = body or ChapterRetryBody()
-    try:
-        await service.retry_chapter(
-            job_id, ordinal, force=options.force, retranslate="translate" in options.stages
-        )
-    except DomainError as exc:
-        if exc.message in {"job not found", "chapter not found"}:
-            raise HTTPException(
-                status_code=404, detail=envelope(exc.error_type, exc.message)
-            ) from exc
-        if exc.message in _RETRY_CONFLICTS:
-            raise HTTPException(
-                status_code=409, detail=envelope(exc.error_type, exc.message)
-            ) from exc
-        raise
+    await service.retry_chapter(
+        job_id, ordinal, force=options.force, retranslate="translate" in options.stages
+    )
     return ChapterRetryResponse(
         job_id=job_id, ordinal=ordinal, status=ChapterStatus.GENERATING.value
     )
@@ -474,14 +415,7 @@ async def build_job_m4b(
 ) -> M4bResponse:
     """Start the export. Repeating the call while it builds or is current changes nothing."""
     job = await _require_job(job_id, service)
-    try:
-        state = await service.request_m4b(job.id)
-    except DomainError as exc:
-        if exc.message in {"job has no chapters", "not every chapter is ready"}:
-            raise HTTPException(
-                status_code=409, detail=envelope(exc.error_type, exc.message)
-            ) from exc
-        raise
+    state = await service.request_m4b(job.id)
     return _m4b_response(job, state)
 
 

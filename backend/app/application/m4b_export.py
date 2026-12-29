@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.domain.audio import ChapterMark
 from app.domain.chapters import ChapterManifest, ChapterStatus, chapter_disk_name
-from app.domain.errors import DomainError, ErrorType
+from app.domain.errors import ConflictError, DomainError, ErrorType
 from app.domain.jobs import Job
 from app.domain.m4b import M4bState, M4bStatus, chapters_signature
 from app.domain.ports import AudioProcessor, M4bStateStore
@@ -48,7 +48,7 @@ async def build_m4b(
         if manifest is None or any(
             item.status is not ChapterStatus.READY for item in manifest.chapters
         ):
-            raise DomainError(ErrorType.INVALID_INPUT, "not every chapter is ready")
+            raise ConflictError("not every chapter is ready")
         # Taken before the encode: a chapter replaced meanwhile makes the result stale.
         signature = chapters_signature(manifest)
         sources: list[Path] = []
