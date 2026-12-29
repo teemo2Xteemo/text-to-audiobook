@@ -60,6 +60,7 @@ type JobFormProps = {
   onSubmit: (input: CreateJobInput) => void;
   /** error_type of the last failed create request, if any. */
   createErrorType?: string | null;
+  createErrorMessage?: string | null;
 };
 
 function readStoredEngine(): string {
@@ -124,7 +125,13 @@ function formatFileSize(bytes: number): string {
   return `${(kb / 1024).toFixed(2)} MB`;
 }
 
-export function JobForm({ capabilities, disabled, onSubmit, createErrorType }: JobFormProps) {
+export function JobForm({
+  capabilities,
+  disabled,
+  onSubmit,
+  createErrorType,
+  createErrorMessage,
+}: JobFormProps) {
   const [mode, setMode] = useState<JobMode>("translate");
 
   const narrateLanguages = useMemo(
@@ -204,6 +211,12 @@ export function JobForm({ capabilities, disabled, onSubmit, createErrorType }: J
   // Fall back to the default when the stored engine is gone or not configured.
   const ttsEngine =
     engines.find((e) => e.id === storedEngine && e.available)?.id ?? defaultEngineId;
+
+  const engineLabel = engines.find((e) => e.id === ttsEngine)?.label;
+  // The server names the failing engine. Errors about another engine or setting do not match.
+  const selectedEngineFailed =
+    createErrorType === "PROVIDER_CONFIGURATION_ERROR" &&
+    Boolean(engineLabel && createErrorMessage?.startsWith(engineLabel));
 
   function handleEngineChange(next: string) {
     setStoredEngine(next);
@@ -550,7 +563,10 @@ export function JobForm({ capabilities, disabled, onSubmit, createErrorType }: J
       });
       const dataUrl = `data:${res.mime_type};base64,${res.audio_base64}`;
       if (previewAudioRef.current) {
+        // Loading a new source resets playbackRate to the default rate.
+        previewAudioRef.current.defaultPlaybackRate = res.playback_rate ?? 1;
         previewAudioRef.current.src = dataUrl;
+        previewAudioRef.current.playbackRate = res.playback_rate ?? 1;
         setPreviewPlaying(true);
         try {
           const playPromise = previewAudioRef.current.play?.();
@@ -915,7 +931,7 @@ export function JobForm({ capabilities, disabled, onSubmit, createErrorType }: J
                 disabled={disabled}
                 onChange={handleEngineChange}
               />
-              {createErrorType === "PROVIDER_CONFIGURATION_ERROR" &&
+              {selectedEngineFailed &&
               ttsEngine !== "edge" &&
               engines.some((e) => e.id === "edge" && e.available) ? (
                 <button

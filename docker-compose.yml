@@ -213,6 +213,8 @@ services:
       dockerfile: docker/Dockerfile.cpu
     command: ["python", "-m", "apps.openai_speech"]
     environment:
+      # Upstream binds loopback by default, which the api and worker cannot reach.
+      HOST: 0.0.0.0
       VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
     volumes:
       - ${VIENEU_MODEL_DIR:-vieneu-models}:/home/app/.cache/huggingface

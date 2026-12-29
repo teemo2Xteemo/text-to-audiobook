@@ -15,7 +15,7 @@ Constraints: ADR 0001 (language-agnostic), ADR 0002 (provider ports), ADR 0004 /
 1. **Adapters behind `TTSProvider`:** `edge`, `fish` (`backend/app/providers/tts/fish.py`), `vieneu` (`backend/app/providers/tts/vieneu.py`). Domain code sees only the port. Voice ids are namespaced (`fish:<reference_id>`, `vieneu:<name>`).
 2. **Per-job `tts_engine` pin:** a job may pin an engine from `TTS_ENGINES_ENABLED` (the default engine is always allowed). Create runs a preflight (`check_available()`) only for pinned engines; provider configuration problems return HTTP 400. The `tts_engines` capability lists what is enabled. Preview is engine-aware.
 3. **Fish Audio:** HTTP `POST {FISH_AUDIO_BASE_URL}/v1/tts` with the `model` header set from `FISH_AUDIO_MODEL` (default `s2.1-pro-free`), Bearer `FISH_AUDIO_API_KEY` (env only), mp3 output, voices from `FISH_AUDIO_VOICES` (`lang=reference_id[:label],...`). The model feeds the TTS cache key.
-4. **Rate-limit retry policy:** `PROVIDER_RATE_LIMIT` (HTTP 429) uses its own policy: 6 attempts (`RETRY_RATE_LIMIT_MAX_ATTEMPTS`), 5 s base backoff doubling per attempt (`RETRY_RATE_LIMIT_BACKOFF_SECONDS`), honouring a provider `retry_after` hint, and each wait capped at `max_wait_seconds` = 120 s. Other retryable errors keep the general policy.
+4. **Rate-limit retry policy:** `PROVIDER_RATE_LIMIT` (HTTP 429) uses its own policy: 6 attempts (`RETRY_RATE_LIMIT_MAX_ATTEMPTS`), 5 s base backoff doubling per attempt (`RETRY_RATE_LIMIT_BACKOFF_SECONDS`), honouring a provider `retry_after` hint, and each wait capped at `max_wait_seconds` = 120 s. Other retryable errors keep the general policy. The `retry_count` field of the `pipeline_chunk_retry` log counts retries of both classes together, so group dashboards by `error_type`.
 5. **VieNeu-TTS:** optional Compose profile `vieneu` (`docker compose --profile vieneu up`), built from upstream at a pinned commit (`04044e1b8f822f946bafb2c88b716459f4164152`; bumping is a manual reviewed change). CPU, `VIENEU_PRECISION=fp32` by default (`int8` only on a VNNI-capable CPU; the i5-10300H lab host is not one). Adapter speaks an OpenAI-style speech API (`/v1/audio/speech`, `/v1/voices`, `/health`), `vi-VN` only.
 6. **Edge stays the default** engine. This ADR changes no default.
 
@@ -58,9 +58,11 @@ TBD (owner). Edge remains the default until this section is filled and the ADR i
 
 ## Open questions
 
-- **VieNeu upstream API contract:** the voices JSON shape is parsed leniently (`voices`/`data` list or bare list; items as strings or objects with `id`/`name`/`voice`); confirm against the pinned SHA.
-- **VieNeu `speed`:** the adapter sets `honours_speed = False` and the orchestrator applies a tempo fallback. If upstream honours `speed`, set it to `True` to avoid applying tempo twice.
-- **VieNeu precision:** confirm the container actually reads `VIENEU_PRECISION` (Compose passes it to the sidecar and the worker; the worker uses it for the cache key).
+- **VieNeu upstream API contract:** read from the source of the published package `vieneu` 3.9.2 (2026-12-26), not from the pinned commit and not against a live sidecar. A live check on the pinned commit is still part of this pilot.
+  - `/v1/voices` returns `{"object": "list", "data": [{"id", "name", ...}]}`, which the adapter parses.
+  - `speed` is accepted and ignored, so `honours_speed = False` is correct.
+  - The server reads `VIENEU_PRECISION`. It binds `127.0.0.1` unless `HOST` is set, so Compose sets `HOST=0.0.0.0`.
+- **VieNeu container hardening:** `user:` and `read_only` are not set. They depend on the image's user and on where it writes, which needs a built image to check.
 - Fish free-tier rate limits and cost per 100 h are unmeasured.
 
 ## Consequences

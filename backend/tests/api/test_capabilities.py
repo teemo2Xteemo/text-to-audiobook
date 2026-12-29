@@ -160,7 +160,7 @@ def test_get_capabilities_service_caches_instance_on_app_state(
     service = CapabilitiesService(translation=translation, tts=tts)
     calls = 0
 
-    def _fake_build(settings: Settings) -> CapabilitiesService:
+    def _fake_build(settings: Settings, **_: object) -> CapabilitiesService:
         nonlocal calls
         del settings
         calls += 1
@@ -349,3 +349,45 @@ def test_capabilities_with_hung_vieneu_does_not_block_loop(tmp_path: Path) -> No
     caps, done = asyncio.run(main())
     assert len(ticks) == 5 and ticks[-1] < done  # loop kept running during the probe
     assert all(v.engine != "vieneu" for v in caps.voices)  # type: ignore[attr-defined]
+
+
+def test_default_engine_refresh_runs_alongside_the_probes(tmp_path: Path) -> None:
+    import asyncio
+
+    refresh_started = asyncio.Event()
+    probe_started = asyncio.Event()
+
+    class _Slow(FakeTTSProvider):
+        async def refresh_voices(self) -> None:
+            refresh_started.set()
+            await asyncio.wait_for(probe_started.wait(), 1)
+
+        async def check_available(self) -> None:
+            probe_started.set()
+            await asyncio.wait_for(refresh_started.wait(), 1)
+
+    tts = _Slow()
+    service = CapabilitiesService(
+        translation=FakeTranslationProvider(languages=["en-US"]),
+        tts=tts,
+        tts_engines={"fake": tts},
+    )
+    caps = asyncio.run(service.get())
+    assert caps.tts_engines[0].available is True
+
+
+def test_api_services_share_one_set_of_engines(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from app.api import deps
+
+    settings = Settings(_env_file=None, storage_path=tmp_path, tts_engines_enabled="vieneu")
+    request = SimpleNamespace(app=create_app(settings))
+    engines = deps.get_tts_engines(request)  # type: ignore[arg-type]
+    jobs = deps.get_job_service(request)  # type: ignore[arg-type]
+    capabilities = deps.get_capabilities_service(request)  # type: ignore[arg-type]
+    assert set(engines) == {"fake", "vieneu"}
+    assert jobs._tts_engines["vieneu"] is engines["vieneu"]
+    assert capabilities._tts_engines["vieneu"] is engines["vieneu"]
+    assert jobs._tts is capabilities._tts is engines["fake"]
+    assert deps.get_tts_provider(request) is engines["fake"]  # type: ignore[arg-type]

@@ -182,14 +182,16 @@ class JobService:
                     f"{engine_label(tts_engine)} is not available right now",
                 )
             tts = pinned
+        if not subtitle and tts is not None:
+            # Before the preflight, which would otherwise judge by the capabilities backoff.
+            await refresh_engine_voices(tts, backoff_seconds=0)
+        if not subtitle and tts is not None and tts_engine is not None:
             # Unpinned jobs keep today's behavior: no preflight.
             if not await engine_available(tts):
                 raise DomainError(
                     ErrorType.PROVIDER_CONFIGURATION_ERROR,
                     f"{engine_label(tts_engine)} is not available right now",
                 )
-        if not subtitle and tts is not None:
-            await refresh_engine_voices(tts, backoff_seconds=0)
         if command.normalize_text and command.mode is not JobMode.NARRATE and not subtitle:
             # Translate already runs an LLM; a second rewrite would also stretch SRT timing.
             raise DomainError(

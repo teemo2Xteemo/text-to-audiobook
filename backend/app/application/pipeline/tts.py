@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.domain.audio import AudioArtifact, TTSSettings, Voice
 from app.domain.errors import DomainError, ErrorType
-from app.domain.languages import FAMILY_PREFERENCES
+from app.domain.languages import FAMILY_PREFERENCES, language_family
 from app.domain.ports import TTSProvider
 
 _DIALECT_KEYWORDS = ("liaoning", "shaanxi", "shandong", "sichuan")
@@ -68,19 +68,22 @@ def resolve_voice(tts: TTSProvider, language: str, voice: str | None = None) -> 
                 )
             return exact_match.id
 
-        all_voices = _get_all_voices(tts)
-        matching_voice = next((v for v in all_voices if v.id == voice), None)
+        # One id can be listed under several languages (Fish): stay in this family.
+        family = language_family(language)
+        matching_voice = next(
+            (
+                v
+                for v in _get_all_voices(tts)
+                if v.id == voice and language_family(v.language) == family
+            ),
+            None,
+        )
         if matching_voice is None:
             raise DomainError(ErrorType.UNSUPPORTED_LANGUAGE, "voice is not available for language")
 
         if _is_cross_cantonese_mandarin(
             language, matching_voice.language
         ) or _is_cross_cantonese_mandarin(language, matching_voice.id):
-            raise DomainError(ErrorType.UNSUPPORTED_LANGUAGE, "voice is not available for language")
-
-        lang_primary = _normalize_lang(language).split("-")[0]
-        voice_primary = _normalize_lang(matching_voice.language).split("-")[0]
-        if lang_primary != voice_primary:
             raise DomainError(ErrorType.UNSUPPORTED_LANGUAGE, "voice is not available for language")
 
         return matching_voice.id

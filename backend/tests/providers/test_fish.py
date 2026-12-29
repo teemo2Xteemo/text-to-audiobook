@@ -171,3 +171,24 @@ def test_factory_builds_fish_without_key(tmp_path: Path) -> None:
     s = Settings(tts_provider="fish", storage_path=tmp_path, fish_audio_voices="vi-VN=r1")
     p = build_tts_provider(s)
     assert [v.id for v in p.all_voices()] == ["fish:r1"]
+
+
+@pytest.mark.parametrize("language", ["en-GB", "en", "EN_us"])
+def test_voice_of_same_language_family_is_accepted(tmp_path: Path, language: str) -> None:
+    # resolve_voice() accepts these at create, so the worker must not reject them.
+    opener = FakeOpener()
+    provider = _provider(tmp_path, opener)
+    asyncio.run(provider.synthesize("Hello", language, "fish:ref1", TTSSettings()))
+    assert len(opener.calls) == 1
+
+
+def test_voice_of_other_language_is_rejected(tmp_path: Path) -> None:
+    opener = FakeOpener()
+    with pytest.raises(DomainError) as ei:
+        asyncio.run(
+            _provider(tmp_path, opener).synthesize(
+                "こんにちは", "ja-JP", "fish:ref1", TTSSettings()
+            )
+        )
+    assert ei.value.error_type == ErrorType.UNSUPPORTED_LANGUAGE
+    assert opener.calls == []

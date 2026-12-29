@@ -1332,6 +1332,53 @@ def test_create_refreshes_voices_without_capabilities_backoff() -> None:
     assert probe.refreshes == [0]
 
 
+def test_create_sees_vieneu_recovery_despite_capabilities_backoff(tmp_path: Path) -> None:
+    from app.providers.tts.vieneu import VieneuTTSProvider
+
+    class _Resp:
+        def __init__(self, data: bytes) -> None:
+            self.data = data
+
+        def read(self) -> bytes:
+            return self.data
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            return None
+
+    voices = [b"[]"]
+
+    def opener(request, timeout=None):  # type: ignore[no-untyped-def]
+        return _Resp(voices[0] if request.full_url.endswith("/voices") else b"ok")
+
+    vieneu = VieneuTTSProvider(
+        tmp_path, base_url="http://v/v1", model="m", timeout_seconds=5, opener=opener
+    )
+    service = _engine_service()
+    service._tts_engines = {**service._tts_engines, "vieneu": vieneu}
+    with pytest.raises(DomainError) as exc:
+        asyncio.run(service.create(_narrate(tts_engine="vieneu")))
+    assert exc.value.message == "VieNeu-TTS is not available right now"
+
+    voices[0] = b'["Bao"]'
+    job = asyncio.run(service.create(_narrate(tts_engine="vieneu")))
+    assert job.voice == "vieneu:Bao"
+
+
+def test_resolve_voice_finds_shared_id_in_the_right_language_family() -> None:
+    # Fish can list one reference id under several languages.
+    from app.application.pipeline.tts import resolve_voice
+    from app.domain.audio import Voice
+    from app.providers.tts.fake import FakeTTSProvider
+
+    tts = FakeTTSProvider(
+        voices=[Voice(id="fish:r", language="vi-VN"), Voice(id="fish:r", language="en-US")]
+    )
+    assert resolve_voice(tts, "en-GB", "fish:r") == "fish:r"
+
+
 SRT_TEXT = "1\n00:00:01,000 --> 00:00:02,000\nHello\n"
 
 

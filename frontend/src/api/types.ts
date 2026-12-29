@@ -225,6 +225,8 @@ export type TTSPreviewPayload = {
 export type TTSPreviewResponse = {
   audio_base64: string;
   mime_type: string;
+  /** Speed the player must apply because the engine ignored it. */
+  playback_rate?: number;
 };
 
 export class ApiError extends Error {

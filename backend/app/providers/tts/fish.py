@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from app.domain.audio import AudioArtifact, TTSSettings, Voice
 from app.domain.errors import DomainError, ErrorType
+from app.domain.languages import language_family
 from app.providers.tts.brackets import sanitize_brackets
 from app.providers.tts.http_errors import map_tts_http_error, open_bytes
 
@@ -72,8 +73,11 @@ class FishTTSProvider:
     async def synthesize(
         self, text: str, language: str, voice: str, settings: TTSSettings
     ) -> AudioArtifact:
-        pool = self.voices_for(language) if language else self._voices
-        if voice not in {v.id for v in pool}:
+        # Same family rule as resolve_voice(), so a job accepted at create also runs here.
+        family = language_family(language)
+        if not any(
+            v.id == voice and family in ("", language_family(v.language)) for v in self._voices
+        ):
             raise DomainError(ErrorType.UNSUPPORTED_LANGUAGE, "voice is not available for language")
         cleaned = sanitize_brackets(text)
         if not cleaned:
