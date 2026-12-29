@@ -17,6 +17,7 @@ from app.config.factory import (
     settings_for_translation_pin,
     settings_for_tts_pin,
 )
+from app.config.logging import configure_logging
 from app.config.settings import Settings
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import JobMode, is_terminal
@@ -35,6 +36,7 @@ def process_job(job_id: str) -> None:
 
 def boot() -> None:
     settings = Settings()
+    configure_logging(settings.log_level)
     asyncio.run(_recover_async(settings))
     clean_cache_if_due(settings)
     _listen(settings)
@@ -126,6 +128,7 @@ async def _recover_async(settings: Settings) -> list[str]:
 
 
 def _run_worker(settings: Settings) -> None:
+    configure_logging(settings.log_level)  # A spawned child does not inherit it.
     connection = Redis.from_url(str(settings.redis_url))
     timeout = settings.rq_job_timeout_seconds
     queues = [Queue(RQ_QUEUE_NAME, connection=connection, default_timeout=timeout)]

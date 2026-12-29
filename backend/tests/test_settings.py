@@ -254,3 +254,9 @@ def test_cache_retention_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cache_limits_reject_negative_values(name: str) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{name: -1})  # type: ignore[arg-type]
+
+
+def test_log_level_accepts_any_case_and_rejects_unknown_names() -> None:
+    assert Settings(_env_file=None, log_level=" debug ").log_level == "DEBUG"
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, log_level="chatty")

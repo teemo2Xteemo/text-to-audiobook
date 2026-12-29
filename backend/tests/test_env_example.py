@@ -122,6 +122,15 @@ def test_compose_worker_wires_max_recovery_attempts() -> None:
     assert body.count("M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}") == 2
 
 
+def test_log_level_is_documented_and_wired() -> None:
+    from app.config.settings import Settings
+
+    env = ENV_EXAMPLE.read_text(encoding="utf-8")
+    body = _compose_without_comments(COMPOSE.read_text(encoding="utf-8"))
+    assert _assignment_value(env, "LOG_LEVEL") == Settings.model_fields["log_level"].default
+    assert body.count("LOG_LEVEL: ${LOG_LEVEL:-INFO}") == 2
+
+
 def test_cache_retention_is_documented_and_wired() -> None:
     env = ENV_EXAMPLE.read_text(encoding="utf-8")
     body = _compose_without_comments(COMPOSE.read_text(encoding="utf-8"))

@@ -22,6 +22,7 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       STORAGE_PATH: ${STORAGE_PATH:-/data/storage}
       OUTPUT_BITRATE_KBPS: ${OUTPUT_BITRATE_KBPS:-128}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
@@ -100,6 +101,7 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       STORAGE_PATH: ${STORAGE_PATH:-/data/storage}
       OUTPUT_BITRATE_KBPS: ${OUTPUT_BITRATE_KBPS:-128}
       TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-fake}

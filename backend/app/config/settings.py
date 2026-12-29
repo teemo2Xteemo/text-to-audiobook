@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     )
 
     redis_url: str = Field(default="redis://localhost:6379/0")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     storage_path: Path = Field(default=Path("storage"))
     output_bitrate_kbps: int = Field(default=128)
     max_upload_bytes: int = Field(default=52_428_800, ge=1)
@@ -155,6 +156,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().lower()
         return value
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: object) -> object:
+        return value.strip().upper() if isinstance(value, str) else value
 
     @field_validator("job_run_budget_seconds", mode="before")
     @classmethod
