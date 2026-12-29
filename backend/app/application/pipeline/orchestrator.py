@@ -15,12 +15,19 @@ from app.application.pipeline.chapter_assembly import (
     assemble_ready_chapters,
     invalidate_chapters_for_chunks,
 )
+from app.application.pipeline.chapter_retry import (
+    ChapterRun,
+    drop_chunks,
+    failed_chapters_summary,
+    record_chapter_error,
+)
 from app.application.pipeline.chapters import (
     build_chapter_manifest,
     plan_chapter_chunks,
     split_chapters,
 )
 from app.application.pipeline.checkpoint import (
+    STAGE_CHAPTER,
     STAGE_NARRATED,
     STAGE_NORMALIZED,
     STAGE_TRANSLATED,
@@ -67,7 +74,14 @@ from app.application.pipeline.timeline import schedule_srt_timeline
 from app.application.pipeline.translate import translate_chunk
 from app.application.pipeline.tts import select_voice, synthesize_chunk
 from app.domain.audio import TTSSettings
-from app.domain.chapters import ChapterManifest
+from app.domain.chapters import (
+    ChapterManifest,
+    ChapterRecord,
+    ChapterRequest,
+    ChapterStatus,
+    chapter_checkpoint_id,
+    chapter_disk_name,
+)
 from app.domain.chunking import CHUNK_MAX_CHARS, Chunk
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import (
@@ -134,6 +148,26 @@ def _forget_chunks_whose_text_changed(
     return forgotten
 
 
+# These hit every chapter, so failing them one by one would only waste calls.
+_BOOK_WIDE_ERRORS = frozenset(
+    {
+        ErrorType.PROVIDER_CONFIGURATION_ERROR,
+        ErrorType.STORAGE_FAILED,
+        ErrorType.UNSUPPORTED_LANGUAGE,
+    }
+)
+# This many chapters failing with no finished chunk in between means an outage.
+_MAX_CHAPTER_FAILURES_IN_A_ROW = 3
+
+
+class _ChaptersFailed(DomainError):
+    """The run finished every chapter it could, and some of them failed."""
+
+    def __init__(self, error_type: ErrorType, message: str, *, stage: str | None) -> None:
+        super().__init__(error_type, message)
+        self.stage = stage
+
+
 class _BudgetYield(Exception):
     """Stop scheduling new work so the worker can enqueue another run."""
 
@@ -173,6 +207,7 @@ class PipelineOrchestrator:
         text_normalizer: TextNormalizer | None = None,
         max_stalled_runs: int = 3,
         max_job_runs: int = 500,
+        continue_past_failed_chapters: bool = False,
         prune_chunk_audio: bool = False,
     ) -> None:
         self._translation = translation
@@ -205,6 +240,12 @@ class PipelineOrchestrator:
         self._budget_window: float | None = None
         self._run_baseline = 0
         self._checkpoints: CheckpointStore | None = None
+        self._continue_past_failed_chapters = continue_past_failed_chapters
+        self._chapter_failure_streak = 0
+        # Set while one chapter is retried: no other chapter is touched, and these
+        # chunks are read again instead of being filled from the shared cache.
+        self._single_chapter = False
+        self._uncached_chunk_ids: frozenset[str] = frozenset()
 
     async def run(
         self,
@@ -224,6 +265,7 @@ class PipelineOrchestrator:
         self._manifest_store = None
         checkpoints = CheckpointStore(storage=self._checkpoint_storage_factory(workspace))
         self._checkpoints = checkpoints
+        self._chapter_failure_streak = 0
         self._deadline = deadline
         started = time.monotonic()
         self._budget_window = None if deadline is None else max(0.0, deadline - started)
@@ -238,6 +280,10 @@ class PipelineOrchestrator:
             if job.run_baseline_marker != self._run_baseline:
                 job = replace(job, run_baseline_marker=self._run_baseline)
                 await self._jobs.save(job)
+            if job.status is JobStatus.QUEUED:
+                # A new or retried job. A continued run keeps its later status, so a
+                # chapter that already spent its retries is not tried on every run.
+                self._reopen_unfinished_chapters(workspace)
             job = await self._advance(job, JobStatus.PARSING)
             if job.mode is JobMode.SUBTITLE:
                 result = await self._run_subtitle(
@@ -259,20 +305,185 @@ class PipelineOrchestrator:
                 )
         except _BudgetYield as yielded:
             return await self._yield(yielded.job, checkpoints)
+        except _ChaptersFailed as exc:
+            return await self._fail(job, exc.error_type, exc.message, stage=exc.stage)
         except DomainError as exc:
             return await self._fail(job, exc.error_type, exc.message)
         except OSError:
             return await self._fail(job, ErrorType.STORAGE_FAILED, "failed to write artifacts")
         done = await self._commit_progress(result, checkpoints)
-        if self._prune_chunk_audio:
-            factory = self._chapter_manifest_factory
-            await prune_chunk_audio(
-                done,
-                workspace,
-                audio=self._audio,
-                manifest_store=None if factory is None else factory(workspace),
-            )
+        await self._prune_finished(done, workspace)
         return done
+
+    async def _prune_finished(self, job: Job, workspace: Path) -> None:
+        if not self._prune_chunk_audio:
+            return
+        factory = self._chapter_manifest_factory
+        await prune_chunk_audio(
+            job,
+            workspace,
+            audio=self._audio,
+            manifest_store=None if factory is None else factory(workspace),
+        )
+
+    async def run_chapter(
+        self,
+        job: Job,
+        request: ChapterRequest,
+        *,
+        workspace: Path,
+        deadline: float | None = None,
+        on_started: Callable[[], None] | None = None,
+    ) -> ChapterRun:
+        """Retry or regenerate one chapter of a finished job.
+
+        The job status does not change. A completed book is merged again, and the
+        old chapter file stays in place until the new one is complete.
+        """
+        checkpoints = CheckpointStore(storage=self._checkpoint_storage_factory(workspace))
+        self._checkpoints = checkpoints
+        self._forget_chapter_state()
+        self._deadline = deadline
+        self._active_chunk_id = None
+        manifest, store = self._chapter_state(workspace)
+        record = None if manifest is None else manifest.by_ordinal(request.ordinal)
+        if manifest is None or store is None or record is None:
+            return ChapterRun.FAILED
+        only_merge = record.merge_failed and not request.force
+        if record.status is ChapterStatus.READY and not request.force and not only_merge:
+            return ChapterRun.READY
+        stage = JobStatus.MERGING if only_merge else JobStatus.TRANSLATING
+        self._single_chapter = True
+        try:
+            chunks = load_narrate_plan(workspace)
+            if not chunks:
+                raise DomainError(ErrorType.STORAGE_FAILED, "the saved chunk plan is missing")
+            owned = [
+                chunk for chunk in chunks if record.chunk_first <= chunk.index <= record.chunk_last
+            ]
+            if only_merge:
+                await self._merge_replaced(job, chunks, workspace, checkpoints, manifest, store)
+                return ChapterRun.READY
+            if request.force:
+                self._uncached_chunk_ids = frozenset(chunk.id for chunk in owned)
+                if not request.started:
+                    drop_chunks(checkpoints, owned, workspace, text=request.retranslate)
+            if on_started is not None:
+                on_started()
+            self._run_baseline = checkpoints.entry_count()
+            if job.mode is JobMode.NARRATE or job.source_language == job.target_language:
+                job = await self._pass_through_chunks(
+                    job,
+                    owned,
+                    workspace,
+                    checkpoints,
+                    stage=STAGE_TRANSLATED,
+                    active_status=JobStatus.TRANSLATING,
+                    suffix=".translated.txt",
+                )
+            else:
+                job = await self._translate_chunks(job, owned, workspace, checkpoints)
+            stage = JobStatus.PREPARING_TTS
+            job = await self._narrate_chunks(job, owned, workspace, checkpoints)
+            stage = JobStatus.GENERATING_AUDIO
+            job = await self._generate_audio(job, owned, workspace, checkpoints)
+            await self._replace_chapter(
+                job, record, owned, manifest, store, workspace, checkpoints, force=request.force
+            )
+            stage = JobStatus.MERGING
+            await self._merge_replaced(job, chunks, workspace, checkpoints, manifest, store)
+            return ChapterRun.READY
+        except _BudgetYield:
+            if checkpoints.entry_count() > self._run_baseline:
+                return ChapterRun.YIELDED
+            error = DomainError(ErrorType.TIMEOUT, "no progress in one run")
+        except DomainError as exc:
+            error = exc
+        except OSError:
+            error = DomainError(ErrorType.STORAGE_FAILED, "failed to write artifacts")
+        finally:
+            self._single_chapter = False
+            self._uncached_chunk_ids = frozenset()
+        if (
+            request.force
+            and record.status is ChapterStatus.READY
+            and stage is not JobStatus.MERGING
+        ):
+            # Half of a new reading must not reach the book.
+            drop_chunks(checkpoints, owned, workspace, text=False)
+        record_chapter_error(
+            store, record.ordinal, error.error_type, error.message, stage=stage.value
+        )
+        logger.warning(
+            "pipeline_chapter_failed",
+            extra={
+                "job_id": job.id,
+                "chunk_id": chapter_checkpoint_id(record.ordinal),
+                "error_type": error.error_type.value,
+                "stage": stage.value,
+            },
+        )
+        return ChapterRun.FAILED
+
+    async def _merge_replaced(
+        self,
+        job: Job,
+        chunks: list[Chunk],
+        workspace: Path,
+        checkpoints: CheckpointStore,
+        manifest: ChapterManifest,
+        store: ChapterManifestStore,
+    ) -> None:
+        """Merge a completed book again. The merge takes in every replaced chapter."""
+        if job.status is not JobStatus.COMPLETED:
+            return
+        await self._merge(job, chunks, workspace, checkpoints)
+        outdated = [item for item in manifest.chapters if item.merge_failed]
+        for item in outdated:
+            item.clear_error()
+        if outdated:
+            store.save(manifest)
+        await self._prune_finished(job, workspace)
+
+    async def _replace_chapter(
+        self,
+        job: Job,
+        record: ChapterRecord,
+        owned: list[Chunk],
+        manifest: ChapterManifest,
+        store: ChapterManifestStore,
+        workspace: Path,
+        checkpoints: CheckpointStore,
+        *,
+        force: bool,
+    ) -> None:
+        """Assemble the new file over the old one. On failure the old one stays ready."""
+        key = chapter_checkpoint_id(record.ordinal)
+        previous = replace(record) if record.status is ChapterStatus.READY else None
+        checkpoints.drop(chunk_ids={key})
+        if force and previous is not None:
+            record.generation += 1
+        try:
+            await assemble_ready_chapters(
+                audio=self._audio,
+                job=job,
+                chunks=owned,
+                workspace=workspace,
+                checkpoints=checkpoints,
+                manifest=manifest,
+                store=store,
+                only_chunk_index=record.chunk_first,
+            )
+        except BaseException:
+            if previous is not None:
+                vars(record).update(vars(previous))
+                checkpoints.record(
+                    key,
+                    STAGE_CHAPTER,
+                    workspace / chapter_disk_name(record.ordinal, job.output_format.value),
+                )
+                store.save(manifest)
+            raise
 
     async def _run_plain(
         self,
@@ -372,9 +583,10 @@ class PipelineOrchestrator:
 
         job = await self._advance(job, JobStatus.GENERATING_AUDIO)
         job = await self._generate_audio(job, chunks, workspace, checkpoints)
+        self._raise_for_failed_chapters(workspace)
 
         job = await self._begin_merge(job, len(chunks))
-        job = await self._merge(job, chunks, workspace)
+        job = await self._merge(job, chunks, workspace, checkpoints)
 
         return await self._advance(job, JobStatus.COMPLETED)
 
@@ -740,11 +952,14 @@ class PipelineOrchestrator:
 
         async def _process_chunk(chunk: Chunk) -> None:
             nonlocal job, completed_count, paused
+            if self._in_failed_chapter(chunk, workspace):
+                return
             try:
                 path = workspace / "chunks" / f"{chunk.id}.translated.txt"
+                uncached = chunk.id in self._uncached_chunk_ids
                 if not checkpoints.is_complete(chunk.id, STAGE_TRANSLATED):
                     filled = False
-                    if self._artifact_cache is not None:
+                    if self._artifact_cache is not None and not uncached:
                         path.parent.mkdir(parents=True, exist_ok=True)
                         filled = self._artifact_cache.fill_translation(
                             text=chunk.text,
@@ -816,9 +1031,12 @@ class PipelineOrchestrator:
                             "stage": STAGE_TRANSLATED,
                         },
                     )
+                self._chapter_failure_streak = 0
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                if self._contain_failure(exc, chunk, JobStatus.TRANSLATING, workspace):
+                    return
                 if self._active_chunk_id is None:
                     self._active_chunk_id = chunk.id
                 raise
@@ -945,11 +1163,18 @@ class PipelineOrchestrator:
             job = replace(job, chunk_current=completed_count)
             await self._jobs.save(job)
 
-        pending = [chunk for chunk in chunks if chunk.id not in already_completed_ids]
+        pending = [
+            chunk
+            for chunk in chunks
+            if chunk.id not in already_completed_ids
+            and not self._in_failed_chapter(chunk, workspace)
+        ]
         spoken_by_id = (
             await self._normalize_pending(job, pending, workspace) if job.normalize_text else {}
         )
         for chunk in pending:
+            if self._in_failed_chapter(chunk, workspace):
+                continue
             if job.normalize_text and chunk.id not in spoken_by_id:
                 # In-flight normalizations already finished and are narrated below.
                 # Do not start another LLM call once the budget is spent.
@@ -961,11 +1186,16 @@ class PipelineOrchestrator:
             path = workspace / "chunks" / f"{chunk.id}.narrated.txt"
             if not checkpoints.is_complete(chunk.id, STAGE_NARRATED):
                 spoken = spoken_by_id.get(chunk.id) or source.read_text(encoding="utf-8")
-                narrated = narrate_chunk(
-                    spoken,
-                    language=job.target_language,
-                    processor=self._narration,
-                )
+                try:
+                    narrated = narrate_chunk(
+                        spoken,
+                        language=job.target_language,
+                        processor=self._narration,
+                    )
+                except DomainError as exc:
+                    if self._contain_failure(exc, chunk, JobStatus.PREPARING_TTS, workspace):
+                        continue
+                    raise
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(narrated, encoding="utf-8")
                 checkpoints.record(chunk.id, STAGE_NARRATED, path)
@@ -1000,6 +1230,8 @@ class PipelineOrchestrator:
             queue.put_nowait(chunk)
 
         async def _one(chunk: Chunk) -> None:
+            if self._in_failed_chapter(chunk, workspace):
+                return
             source = workspace / "chunks" / f"{chunk.id}.translated.txt"
             text = source.read_text(encoding="utf-8")
             try:
@@ -1016,7 +1248,10 @@ class PipelineOrchestrator:
                         "total": len(chunks),
                     },
                 )
-            except Exception:
+                self._chapter_failure_streak = 0
+            except Exception as exc:
+                if self._contain_failure(exc, chunk, JobStatus.PREPARING_TTS, workspace):
+                    return
                 if self._active_chunk_id is None:
                     self._active_chunk_id = chunk.id
                 raise
@@ -1129,8 +1364,12 @@ class PipelineOrchestrator:
         already_completed_ids = {
             c.id
             for c in chunks
-            if checkpoints.is_complete(c.id, STAGE_TTS)
-            and checkpoints.is_complete(c.id, STAGE_NORMALIZED)
+            if (
+                checkpoints.is_complete(c.id, STAGE_TTS)
+                and checkpoints.is_complete(c.id, STAGE_NORMALIZED)
+            )
+            # The chapter file is enough. Its chunk audio may have been cleaned up.
+            or self._in_finished_chapter(c, workspace, checkpoints)
         }
         completed_count = len(already_completed_ids)
         if completed_count > 0 and job.status is JobStatus.GENERATING_AUDIO:
@@ -1139,12 +1378,15 @@ class PipelineOrchestrator:
 
         async def _process_chunk(chunk: Chunk) -> None:
             nonlocal job, completed_count
+            if self._in_failed_chapter(chunk, workspace):
+                return
             try:
                 narrated_path = workspace / "chunks" / f"{chunk.id}.narrated.txt"
                 narrated = narrated_path.read_text(encoding="utf-8")
                 # Named after the output format, not the engine's container: VieNeu writes
                 # WAV bytes here. FFmpeg probes content, and resume relies on this name.
                 raw_path = workspace / "audio" / f"{chunk.id}.{ext}"
+                uncached = chunk.id in self._uncached_chunk_ids
                 if not checkpoints.is_complete(chunk.id, STAGE_TTS):
 
                     async def _pick() -> str:
@@ -1173,7 +1415,7 @@ class PipelineOrchestrator:
                         stage=STAGE_TTS,
                     )
                     filled = False
-                    if self._artifact_cache is not None:
+                    if self._artifact_cache is not None and not uncached:
                         filled = self._artifact_cache.fill_tts(
                             text=narrated,
                             source_language=job.source_language,
@@ -1272,9 +1514,12 @@ class PipelineOrchestrator:
                 await self._assemble_chapters(
                     job, chunks, workspace, checkpoints, only_chunk_index=chunk.index
                 )
+                self._chapter_failure_streak = 0
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                if self._contain_failure(exc, chunk, JobStatus.GENERATING_AUDIO, workspace):
+                    return
                 if self._active_chunk_id is None:
                     self._active_chunk_id = chunk.id
                 raise
@@ -1342,6 +1587,7 @@ class PipelineOrchestrator:
         if self._chapter_manifest_factory is not None and spans:
             store = self._chapter_manifest_factory(workspace)
             store.save(build_chapter_manifest(spans, max_chars=self._max_chars))
+            self._forget_chapter_state()
         save_narrate_plan(workspace, chunks)
         if forget_on_plan:
             self._drop_stale_chapters(
@@ -1361,8 +1607,13 @@ class PipelineOrchestrator:
         only_chunk_index: int | None = None,
     ) -> None:
         manifest, store = self._chapter_state(workspace)
-        if manifest is None or store is None:
+        if manifest is None or store is None or self._single_chapter:
             return
+
+        def _contain(record: ChapterRecord, exc: DomainError) -> bool:
+            return self._contain_chapter_failure(exc, record, JobStatus.GENERATING_AUDIO)
+
+        isolating = self._isolates_chapters(manifest)
         async with self._chapter_lock:
             await assemble_ready_chapters(
                 audio=self._audio,
@@ -1373,7 +1624,92 @@ class PipelineOrchestrator:
                 manifest=manifest,
                 store=store,
                 only_chunk_index=only_chunk_index,
+                contain_failure=_contain if isolating else None,
             )
+
+    def _isolates_chapters(self, manifest: ChapterManifest | None) -> bool:
+        return (
+            self._continue_past_failed_chapters
+            and not self._single_chapter
+            and manifest is not None
+            and len(manifest.chapters) > 1
+        )
+
+    def _in_failed_chapter(self, chunk: Chunk, workspace: Path) -> bool:
+        manifest, _ = self._chapter_state(workspace)
+        if manifest is None or not self._isolates_chapters(manifest):
+            return False
+        record = manifest.record_for_chunk(chunk.index)
+        return record is not None and record.status is ChapterStatus.FAILED
+
+    def _in_finished_chapter(
+        self, chunk: Chunk, workspace: Path, checkpoints: CheckpointStore
+    ) -> bool:
+        manifest, _ = self._chapter_state(workspace)
+        record = None if manifest is None else manifest.record_for_chunk(chunk.index)
+        return (
+            record is not None
+            and not self._single_chapter
+            and record.status is ChapterStatus.READY
+            and checkpoints.is_complete(chapter_checkpoint_id(record.ordinal), STAGE_CHAPTER)
+        )
+
+    def _contain_failure(
+        self, exc: Exception, chunk: Chunk, stage: JobStatus, workspace: Path
+    ) -> bool:
+        """Fail only the chunk's chapter. False means the whole job has to stop."""
+        if not isinstance(exc, DomainError):
+            return False
+        manifest, _ = self._chapter_state(workspace)
+        if manifest is None or not self._isolates_chapters(manifest):
+            return False
+        record = manifest.record_for_chunk(chunk.index)
+        return record is not None and self._contain_chapter_failure(exc, record, stage)
+
+    def _contain_chapter_failure(
+        self, exc: DomainError, record: ChapterRecord, stage: JobStatus
+    ) -> bool:
+        if exc.error_type in _BOOK_WIDE_ERRORS:
+            return False
+        if record.status is ChapterStatus.FAILED and record.error_stage is not None:
+            # Another chunk of this chapter was already in flight when it failed.
+            return True
+        record.fail(exc.error_type.value, exc.message, stage=stage.value)
+        if self._manifest is not None and self._manifest_store is not None:
+            self._manifest_store.save(self._manifest)
+        self._chapter_failure_streak += 1
+        logger.warning(
+            "pipeline_chapter_failed",
+            extra={
+                "chunk_id": chapter_checkpoint_id(record.ordinal),
+                "error_type": exc.error_type.value,
+                "stage": stage.value,
+            },
+        )
+        return self._chapter_failure_streak < _MAX_CHAPTER_FAILURES_IN_A_ROW
+
+    def _raise_for_failed_chapters(self, workspace: Path) -> None:
+        manifest, _ = self._chapter_state(workspace)
+        if manifest is None or not self._isolates_chapters(manifest):
+            return
+        summary = failed_chapters_summary(manifest)
+        if summary is not None:
+            error_type, message, stage = summary
+            raise _ChaptersFailed(error_type, message, stage=stage)
+
+    def _reopen_unfinished_chapters(self, workspace: Path) -> None:
+        manifest, store = self._chapter_state(workspace)
+        if manifest is None or store is None:
+            return
+        stuck = [
+            item
+            for item in manifest.chapters
+            if item.status in {ChapterStatus.FAILED, ChapterStatus.GENERATING}
+        ]
+        for record in stuck:
+            record.invalidate()
+        if stuck:
+            store.save(manifest)
 
     def _drop_stale_chapters(
         self,
@@ -1389,7 +1725,10 @@ class PipelineOrchestrator:
             store=factory(workspace),
             chunk_indexes=chunk_indexes,
         )
-        # The next assembly loads the file once. Drop a copy taken before this.
+        self._forget_chapter_state()
+
+    def _forget_chapter_state(self) -> None:
+        """The next use loads the file once. Drop a copy taken before a rewrite."""
         self._manifest_bound = False
         self._manifest = None
         self._manifest_store = None
@@ -1408,8 +1747,11 @@ class PipelineOrchestrator:
             self._manifest_bound = True
         return self._manifest, self._manifest_store
 
-    async def _merge(self, job: Job, chunks: list[Chunk], workspace: Path) -> Job:
+    async def _merge(
+        self, job: Job, chunks: list[Chunk], workspace: Path, checkpoints: CheckpointStore
+    ) -> Job:
         ext = job.output_format.value
+        chapter_files = self._files_for_cleaned_chapters(job, chunks, workspace, checkpoints)
         sources: list[Path] = []
         pause: Path | None = None
         for position, chunk in enumerate(chunks):
@@ -1429,7 +1771,11 @@ class PipelineOrchestrator:
                         bitrate_kbps=job.output_bitrate_kbps,
                     )
                 sources.append(pause)
-            sources.append(workspace / "audio" / f"{chunk.id}.normalized.{ext}")
+            source = chapter_files.get(chunk.id) or (
+                workspace / "audio" / f"{chunk.id}.normalized.{ext}"
+            )
+            if not sources or sources[-1] != source:
+                sources.append(source)
         destination = workspace / f"output.{ext}"
         await merge_artifacts(
             self._audio,
@@ -1445,6 +1791,29 @@ class PipelineOrchestrator:
             extra={"job_id": job.id, "chunk_id": None, "stage": "merging"},
         )
         return job
+
+    def _files_for_cleaned_chapters(
+        self,
+        job: Job,
+        chunks: list[Chunk],
+        workspace: Path,
+        checkpoints: CheckpointStore,
+    ) -> dict[str, Path]:
+        """Chunk id to chapter file, for finished chapters whose chunk audio is gone."""
+        ext = job.output_format.value
+        files: dict[str, Path] = {}
+        manifest, _ = self._chapter_state(workspace)
+        for record in manifest.chapters if manifest is not None else []:
+            owned = [
+                chunk for chunk in chunks if record.chunk_first <= chunk.index <= record.chunk_last
+            ]
+            if all(_nonempty(workspace / "audio" / f"{c.id}.normalized.{ext}") for c in owned):
+                continue
+            if not checkpoints.is_complete(chapter_checkpoint_id(record.ordinal), STAGE_CHAPTER):
+                continue
+            chapter_file = workspace / chapter_disk_name(record.ordinal, ext)
+            files.update({chunk.id: chapter_file for chunk in owned})
+        return files
 
     async def _drain_chunk_queue(
         self,
@@ -1655,12 +2024,13 @@ class PipelineOrchestrator:
         )
         return job
 
-    async def _fail(self, job: Job, error_type: ErrorType, message: str) -> Job:
+    async def _fail(
+        self, job: Job, error_type: ErrorType, message: str, *, stage: str | None = None
+    ) -> Job:
         fresh = await self._jobs.get(job.id)
         current = fresh if fresh is not None else job
-        stage = current.status.value
+        stage = stage or current.status.value
         if current.status is not JobStatus.FAILED:
-            stage = current.status.value
             assert_legal_transition(current.status, JobStatus.FAILED)
             current = replace(
                 current,

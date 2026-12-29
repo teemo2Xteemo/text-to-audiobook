@@ -266,6 +266,10 @@ class ChapterListItem(BaseModel):
     download_url: str | None = None
     tts_engine: str | None = None
     note: str | None = None
+    # Goes up each time a ready chapter is read again, so a client can drop cached audio.
+    generation: int = 1
+    # The new audio is ready but not in the merged book. A retry without force merges it.
+    merge_failed: bool = False
 
 
 class ChapterListResponse(BaseModel):
@@ -277,7 +281,32 @@ class ChapterListResponse(BaseModel):
     offset: int
     limit: int
     partial: bool
+    # Chapters waiting for or running a retry, on every page.
+    regenerating: int = 0
     items: list[ChapterListItem]
+
+
+class ChapterRetryBody(BaseModel):
+    """``force`` is needed to read a ready chapter again."""
+
+    force: bool = False
+    stages: list[Literal["translate", "tts"]] = Field(default_factory=lambda: ["tts"])
+
+
+class ChapterRetryResponse(BaseModel):
+    job_id: str
+    ordinal: int
+    status: str
+
+
+class M4bResponse(BaseModel):
+    """``stale`` means a chapter changed after the build. The old file still downloads."""
+
+    job_id: str
+    status: str
+    progress: float = 0.0
+    message: str | None = None
+    download_url: str | None = None
 
 
 class TTSPreviewRequest(BaseModel):

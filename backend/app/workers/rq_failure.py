@@ -11,6 +11,7 @@ from rq.timeouts import JobTimeoutException
 from app.config.factory import ProviderConfigurationError, build_job_service
 from app.config.settings import Settings
 from app.domain.errors import DomainError, ErrorType
+from app.infrastructure.rq_queue import RQ_PROCESS_JOB
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,38 @@ def handle_rq_failure(
     _apply(job, exc_type, exc_value)
 
 
+def handle_chapters_failure(
+    job: Any, connection: Any, exc_type: Any, exc_value: Any, traceback: Any
+) -> None:
+    """A chapter run was killed. Its requests are still on disk, so run them again.
+
+    The task's ``meta`` counts the runs that changed nothing, because the disk
+    itself may be what fails.
+    """
+    del connection, exc_type, exc_value, traceback
+    job_id = _domain_job_id(job)
+    if not job_id:
+        return
+    try:
+        asyncio.run(build_job_service(Settings()).continue_chapters(job_id, _meta(job)))
+    except Exception:
+        logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
+
+
+def handle_m4b_failure(
+    job: Any, connection: Any, exc_type: Any, exc_value: Any, traceback: Any
+) -> None:
+    """A killed export must not stay in ``building``."""
+    del connection, exc_type, exc_value, traceback
+    job_id = _domain_job_id(job)
+    if not job_id:
+        return
+    try:
+        build_job_service(Settings()).fail_m4b(job_id, "the M4B build was stopped")
+    except Exception:
+        logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
+
+
 def handle_worker_exception(job: Any, exc_type: Any, exc_value: Any, traceback: Any) -> None:
     """RQ ``exception_handlers`` omit the connection argument used by ``on_failure``.
 
@@ -31,6 +64,8 @@ def handle_worker_exception(job: Any, exc_type: Any, exc_value: Any, traceback: 
     a no-op here. If that callback raised before it saved, this call still
     continues or fails the job.
     """
+    if str(getattr(job, "func_name", RQ_PROCESS_JOB)) != RQ_PROCESS_JOB:
+        return  # Other tasks report through their own ``on_failure``.
     handle_rq_failure(job, None, exc_type, exc_value, traceback)
 
 
@@ -63,6 +98,11 @@ async def _mark(
         return
     error_type, message = _map_error(exc_type, exc_value, settings.rq_job_timeout_seconds)
     await service.mark_failed(job_id, error_type, message)
+
+
+def _meta(job: Any) -> dict[str, object]:
+    meta = getattr(job, "meta", None)
+    return dict(meta) if isinstance(meta, dict) else {}
 
 
 def _rq_job_id(job: Any) -> str | None:

@@ -30,11 +30,13 @@ from app.infrastructure.artifact_cache_fs import FilesystemArtifactCache
 from app.infrastructure.artifact_cache_index import IndexedArtifactCache, RedisCacheIndex
 from app.infrastructure.artifact_cache_retention import CacheRetention
 from app.infrastructure.chapter_manifest_fs import FilesystemChapterManifest
+from app.infrastructure.chapter_requests_fs import FilesystemChapterRequests
 from app.infrastructure.checkpoint_fs import CheckpointFilesystem
 from app.infrastructure.fake_audio import FakeAudioProcessor
 from app.infrastructure.ffmpeg_audio import FFmpegAudioProcessor
 from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.job_store import DualWriteJobStore
+from app.infrastructure.m4b_state_fs import FilesystemM4bState
 from app.infrastructure.redis_job_store import RedisJobCache
 from app.infrastructure.rq_queue import RQ_QUEUE_NAME, RQJobQueue
 from app.providers.translation.fake import FakeTranslationProvider
@@ -107,6 +109,8 @@ def build_job_service(
         language_confirm_threshold=settings.language_confirm_threshold,
         text_normalization_available=settings.text_normalization_enabled,
         chapter_manifest_factory=FilesystemChapterManifest,
+        chapter_requests_factory=FilesystemChapterRequests,
+        m4b_state_factory=FilesystemM4bState,
         fallback_engine=settings.tts_fallback_engine,
         fallback_scope=settings.tts_fallback_scope,
         checkpoint_storage_factory=CheckpointFilesystem,
@@ -430,6 +434,7 @@ def build_orchestrator(
         chapter_pause_ms=settings.narrate_chapter_pause_ms,
         max_stalled_runs=settings.max_stalled_runs,
         max_job_runs=settings.max_job_runs,
+        continue_past_failed_chapters=settings.chapter_failure_mode == "continue",
         prune_chunk_audio=settings.prune_chunk_audio,
         # Built only for jobs that opted in, so a missing LLM key never fails other jobs.
         text_normalizer=(
@@ -791,6 +796,7 @@ def _infrastructure(
     queue = RQJobQueue(
         Queue(RQ_QUEUE_NAME, connection=queue_client, default_timeout=timeout),
         job_timeout=timeout,
+        m4b_timeout=settings.m4b_build_timeout_seconds,
     )
     return filesystem, store, queue
 

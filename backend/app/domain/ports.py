@@ -1,13 +1,14 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from app.domain.audio import AudioArtifact, TTSSettings, Voice
+from app.domain.audio import AudioArtifact, ChapterMark, TTSSettings, Voice
 from app.domain.cache import CacheStats
-from app.domain.chapters import ChapterManifest
+from app.domain.chapters import ChapterManifest, ChapterRequest
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import Job, OutputFormat
 from app.domain.languages import LanguageDetection
+from app.domain.m4b import M4bState
 
 
 class TranslationProvider(Protocol):
@@ -87,6 +88,14 @@ class JobQueue(Protocol):
         keep_running: bool = False,
     ) -> None: ...
 
+    async def enqueue_chapters(
+        self, job_id: str, *, meta: Mapping[str, object] | None = None
+    ) -> None:
+        """``meta`` comes back with the task when it fails."""
+        ...
+
+    async def enqueue_m4b(self, job_id: str) -> None: ...
+
 
 class SourceTextStorage(Protocol):
     async def write_source(self, job_id: str, text: str) -> None: ...
@@ -137,6 +146,18 @@ class AudioProcessor(Protocol):
         bitrate_kbps: int,
     ) -> AudioArtifact: ...
 
+    async def export_m4b(
+        self,
+        sources: Sequence[Path],
+        chapters: Sequence[ChapterMark],
+        destination: Path,
+        *,
+        title: str,
+        bitrate_kbps: int,
+        timeout_seconds: float,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> AudioArtifact: ...
+
 
 class ArtifactCache(Protocol):
     """Content-addressed translation/TTS blobs. Not a job-status GET cache."""
@@ -158,6 +179,24 @@ class ChapterManifestStore(Protocol):
     def load(self) -> ChapterManifest | None: ...
 
     def save(self, manifest: ChapterManifest) -> None: ...
+
+
+class ChapterRequestStore(Protocol):
+    """Workspace-scoped chapter retries. The API adds them; the worker removes them."""
+
+    def list(self) -> list[ChapterRequest]: ...
+
+    def save(self, request: ChapterRequest) -> None: ...
+
+    def remove(self, ordinal: int) -> None: ...
+
+
+class M4bStateStore(Protocol):
+    """Workspace-scoped state of the M4B export."""
+
+    def load(self) -> M4bState: ...
+
+    def save(self, state: M4bState) -> None: ...
 
 
 class CheckpointStorage(Protocol):

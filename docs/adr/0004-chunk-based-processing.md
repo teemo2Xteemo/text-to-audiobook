@@ -30,4 +30,14 @@ Assembly runs as soon as every chunk in that span is normalized, including when 
 
 Timed SRT stays one timeline and does not get a manifest. Unheaded text is one span: the UI keeps the single download button and hides the chapter list when `chapters_total` is 0 or 1.
 
-ZIP downloads stream ready files with ZIP64 and store compression (no second encode, no full-book buffer). M4B export, per-chapter retry, and continuing past a failed chapter are not part of this addendum.
+ZIP downloads stream ready files with ZIP64 and store compression (no second encode, no full-book buffer). M4B export, per-chapter retry, and continuing past a failed chapter are in the next addendum.
+
+## Addendum: chapter failures, chapter retry, and M4B (issue #29)
+
+**A failed chapter is contained.** The run records the error on the chapter and goes on. The job still ends `failed` ("N of M chapters failed"): there is no new job state, so every client that handles `failed` keeps working and the job retry picks up only unfinished chapters. Errors that no chapter can escape (provider configuration, storage, unsupported language) and three failures in a row end the run, so a dead provider does not burn the retry budget of 800 chapters. `CHAPTER_FAILURE_MODE=abort` restores the old behavior.
+
+**A chapter retry is a stored request**, `jobs/<id>/chapter-requests/NNNN.json`, not a job state change. One worker task per job drains them under the job lock, so two clicks or two workers cannot write the same chapter. Requests survive a restart. The merge goes through a staging directory, so the old chapter file is served until the new one is complete.
+
+**M4B is an export of finished chapter files**, not a pipeline stage. Its state (`exports/m4b.json`) holds a signature of the chapters it was built from; a different signature reads as `stale`. It is built only on request because it is a second encode of the whole book. The merged audio has a pause between narrated chapters; the M4B has none.
+
+- Alternatives: a `completed_with_errors` state — rejected, it touches every client and the job FSM for a case `failed` plus chapter counts already describes. Building the M4B inside `GET` — rejected, HTTP must not wait on FFmpeg. A separate queue for exports — deferred until builds are seen to delay jobs.

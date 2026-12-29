@@ -3,15 +3,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from shutil import rmtree
 
-from app.domain.audio import AudioArtifact
+from app.domain.audio import AudioArtifact, ChapterMark
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import OutputFormat
 from app.infrastructure.ffmpeg import (
     concat_argv,
     ffprobe_duration_argv,
+    m4b_argv,
+    m4b_metadata,
     normalize_argv,
     resolve_ffmpeg_executable,
     resolve_ffprobe_executable,
@@ -157,6 +160,47 @@ class FFmpegAudioProcessor:
         await run_ffmpeg_argv(argv)
         return AudioArtifact(path=destination)
 
+    async def export_m4b(
+        self,
+        sources: Sequence[Path],
+        chapters: Sequence[ChapterMark],
+        destination: Path,
+        *,
+        title: str,
+        bitrate_kbps: int,
+        timeout_seconds: float,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> AudioArtifact:
+        if not sources:
+            raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "cannot merge empty audio sources")
+        staging = destination.parent / ".m4b"
+        staging.mkdir(parents=True, exist_ok=True)
+        list_file = staging / "sources.txt"
+        metadata_file = staging / "metadata.txt"
+        encoded = staging / destination.name
+        total_ms = chapters[-1].end_ms if chapters else 0
+        try:
+            write_concat_list(list_file, sources)
+            metadata_file.write_text(m4b_metadata(title, chapters), encoding="utf-8")
+            argv = m4b_argv(
+                list_file,
+                metadata_file,
+                encoded,
+                bitrate_kbps=bitrate_kbps,
+                executable=self._resolved_executable(),
+            )
+
+            def _on_line(line: str) -> None:
+                key, _, value = line.partition("=")
+                if key == "out_time_us" and value.isdigit() and total_ms and on_progress:
+                    on_progress(min(1.0, int(value) / 1000 / total_ms))
+
+            await run_ffmpeg_argv(argv, timeout_seconds=timeout_seconds, on_line=_on_line)
+            encoded.replace(destination)
+        finally:
+            rmtree(staging, ignore_errors=True)
+        return AudioArtifact(path=destination)
+
     def _resolved_executable(self) -> str:
         if self._executable is not None:
             return self._executable
@@ -263,9 +307,30 @@ def scaled_subprocess_timeout_seconds(
     return min(scaled, ceiling_seconds)
 
 
+async def _read_output(
+    process: asyncio.subprocess.Process, on_line: Callable[[str], None] | None
+) -> bytes:
+    """Wait for the process and return stderr. ``on_line`` sees stdout as it arrives."""
+    if on_line is None:
+        _, stderr = await process.communicate()
+        return stderr
+
+    async def _lines() -> None:
+        assert process.stdout is not None
+        async for raw in process.stdout:
+            on_line(raw.decode("utf-8", errors="replace").strip())
+
+    assert process.stderr is not None
+    _, stderr = await asyncio.gather(_lines(), process.stderr.read())
+    await process.wait()
+    return stderr
+
+
 async def run_ffmpeg_argv(
     argv: Sequence[str],
     timeout_seconds: float = DEFAULT_FFMPEG_TIMEOUT_SECONDS,
+    *,
+    on_line: Callable[[str], None] | None = None,
 ) -> None:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -276,7 +341,7 @@ async def run_ffmpeg_argv(
     except FileNotFoundError as exc:
         raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "ffmpeg is not available") from exc
     try:
-        _, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
+        stderr = await asyncio.wait_for(_read_output(process, on_line), timeout=timeout_seconds)
     except TimeoutError:
         process.kill()
         await process.wait()
@@ -284,6 +349,11 @@ async def run_ffmpeg_argv(
         logger.error("ffmpeg_timed_out", extra=extra_ctx)
         msg_timeout = "ffmpeg timed out after " + str(int(timeout_seconds)) + "s"
         raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, msg_timeout) from None
+    except BaseException:
+        # The worker timeout or a cancel must not leave the encoder running.
+        if process.returncode is None:
+            process.kill()
+        raise
     if process.returncode != 0:
         err_msg = stderr.decode("utf-8", errors="replace").strip()
         extra_fail = {"argv": list(argv), "stderr": err_msg}

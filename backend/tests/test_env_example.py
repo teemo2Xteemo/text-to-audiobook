@@ -25,6 +25,9 @@ REQUIRED_ENV_NAMES = (
     "ESTIMATE_CHARS_PER_SECOND",
     "ESTIMATE_TRANSLATION_EXPANSION",
     "NARRATE_CHAPTER_PAUSE_MS",
+    "CHAPTER_FAILURE_MODE",
+    "M4B_BITRATE_KBPS",
+    "M4B_BUILD_TIMEOUT_SECONDS",
     "TEXT_NORMALIZER_PROVIDER",
     "RETRY_MAX_ATTEMPTS",
     "RETRY_BACKOFF_SECONDS",
@@ -115,6 +118,8 @@ def test_compose_worker_wires_max_recovery_attempts() -> None:
     assert body.count("JOB_RUN_BUDGET_SECONDS: ${JOB_RUN_BUDGET_SECONDS:-}") == 1
     assert body.count("MAX_STALLED_RUNS: ${MAX_STALLED_RUNS:-3}") == 1
     assert body.count("MAX_JOB_RUNS: ${MAX_JOB_RUNS:-500}") == 1
+    # The API enqueues the M4B build, so it needs the limit as much as the worker does.
+    assert body.count("M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}") == 2
 
 
 def test_cache_retention_is_documented_and_wired() -> None:

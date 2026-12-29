@@ -38,6 +38,9 @@ export default function App() {
   const documentUrl = job.status === "success" ? (job.job.document_url ?? null) : null;
   const lineTotal = job.status === "success" ? (job.job.line_total ?? 0) : 0;
 
+  // A chapter retry replaces audio behind the same URL.
+  const [audioRevision, setAudioRevision] = useState(0);
+
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
   useEffect(() => {
@@ -173,7 +176,15 @@ export default function App() {
               onContinueWithEdge={() => void job.continueWithEdge(currentJob.job_id)}
             />
           ) : null}
-          {currentJob ? <ChapterList job={currentJob} /> : null}
+          {currentJob ? (
+            <ChapterList
+              job={currentJob}
+              onChaptersChanged={() => {
+                setAudioRevision((current) => current + 1);
+                void job.refresh(currentJob.job_id);
+              }}
+            />
+          ) : null}
 
           {job.status === "error" && !job.job ? (
             <p role="alert" className="alert-banner alert-error">
@@ -183,7 +194,7 @@ export default function App() {
 
           {audioUrl ? (
             <AudioPlayer
-              src={playerSrc(apiBaseUrl(), audioUrl)}
+              src={`${playerSrc(apiBaseUrl(), audioUrl)}${audioRevision ? `?v=${audioRevision}` : ""}`}
               subtitlesSrc={subtitlesUrl ? playerSrc(apiBaseUrl(), subtitlesUrl) : null}
             />
           ) : null}

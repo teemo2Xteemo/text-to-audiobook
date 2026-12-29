@@ -125,6 +125,11 @@ class Settings(BaseSettings):
     estimate_process_time_ratio: float = Field(default=0.15, gt=0.0)
     tts_default_voice_by_language: str = Field(default="")
     narrate_chapter_pause_ms: int = Field(default=1500, ge=0, le=10_000)
+    # continue: a failed chapter does not stop the others. abort: the first failure ends the job.
+    chapter_failure_mode: Literal["continue", "abort"] = "continue"
+    m4b_bitrate_kbps: int = Field(default=64, ge=16, le=320)
+    # A long book takes far longer than one pipeline run, so the export has its own limit.
+    m4b_build_timeout_seconds: int = Field(default=14_400, ge=60)
     text_normalizer_provider: str = Field(default="none")
     retry_max_attempts: int = Field(default=3, ge=1)
     retry_backoff_seconds: float = Field(default=1.0, ge=0.0)
@@ -142,9 +147,11 @@ class Settings(BaseSettings):
     cache_ttl_days: int = Field(default=14, ge=0)
     cache_max_bytes: int = Field(default=10_737_418_240, ge=0)
 
-    @field_validator("tts_fallback_engine", "tts_fallback_scope", mode="before")
+    @field_validator(
+        "tts_fallback_engine", "tts_fallback_scope", "chapter_failure_mode", mode="before"
+    )
     @classmethod
-    def strip_tts_fallback(cls, value: object) -> object:
+    def strip_choice(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
         return value

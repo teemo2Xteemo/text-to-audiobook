@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from app.domain.jobs import JobStatus
+
 _CONTROL = re.compile(r"[\x00-\x1f]")
 _RESERVED_CHARS = re.compile(r'[\\/:*?"<>|]')
 _WINDOWS_RESERVED = {
@@ -95,11 +97,32 @@ class ChapterRecord:
     updated_at: str = field(default_factory=_now)
     tts_engine: str | None = None
     note: str | None = None
+    # Pipeline stage of the failure in ``error_type``.
+    error_stage: str | None = None
 
     def mark(self, status: ChapterStatus) -> None:
         ensure_chapter_transition(self.status, status)
         self.status = status
         self.updated_at = _now()
+
+    def fail(self, error_type: str, message: str, *, stage: str | None) -> None:
+        if self.status in {ChapterStatus.PENDING, ChapterStatus.READY}:
+            self.mark(ChapterStatus.GENERATING)
+        if self.status is not ChapterStatus.FAILED:
+            self.mark(ChapterStatus.FAILED)
+        self.error_type = error_type
+        self.message = message
+        self.error_stage = stage
+
+    @property
+    def merge_failed(self) -> bool:
+        """The new audio is ready, but the merged book still has the old one."""
+        return self.status is ChapterStatus.READY and self.error_stage == JobStatus.MERGING.value
+
+    def clear_error(self) -> None:
+        self.error_type = None
+        self.message = None
+        self.error_stage = None
 
     def invalidate(self) -> None:
         """A chunk in this span must be synthesized again, so the file is stale."""
@@ -107,8 +130,7 @@ class ChapterRecord:
         self.file = None
         self.duration_ms = None
         self.size_bytes = None
-        self.error_type = None
-        self.message = None
+        self.clear_error()
         self.updated_at = _now()
 
     def to_dict(self) -> dict[str, object]:
@@ -134,6 +156,8 @@ class ChapterRecord:
             payload["tts_engine"] = self.tts_engine
         if self.note:
             payload["note"] = self.note
+        if self.error_stage:
+            payload["error_stage"] = self.error_stage
         return payload
 
     @classmethod
@@ -162,6 +186,7 @@ class ChapterRecord:
             updated_at=str(data.get("updated_at") or ""),
             tts_engine=_optional_str(data.get("tts_engine")),
             note=_optional_str(data.get("note")),
+            error_stage=_optional_str(data.get("error_stage")),
         )
 
 
@@ -235,4 +260,41 @@ class ChapterManifest:
             chapter_aware=bool(chunking.get("chapter_aware", True)),
             detector=str(chunking.get("detector") or ""),
             chapters=chapters,
+        )
+
+
+@dataclass(frozen=True)
+class ChapterRequest:
+    """One accepted retry or regenerate. It lives on disk until the chapter settles."""
+
+    ordinal: int
+    # Read the chapter again although it is ready. Finished chunks are not reused.
+    force: bool = False
+    # Translate again as well. Only with ``force``.
+    retranslate: bool = False
+    # A run already dropped the old chunk audio, so the next run continues.
+    started: bool = False
+    # Runs since the last new checkpoint. A worker that keeps dying stops here.
+    stalled_runs: int = 0
+    requested_at: str = field(default_factory=_now)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ordinal": self.ordinal,
+            "force": self.force,
+            "retranslate": self.retranslate,
+            "started": self.started,
+            "stalled_runs": self.stalled_runs,
+            "requested_at": self.requested_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> ChapterRequest:
+        return cls(
+            ordinal=int(data["ordinal"]),  # type: ignore[call-overload]
+            force=data.get("force") is True,
+            retranslate=data.get("retranslate") is True,
+            started=data.get("started") is True,
+            stalled_runs=int(data.get("stalled_runs") or 0),  # type: ignore[call-overload]
+            requested_at=str(data.get("requested_at") or ""),
         )

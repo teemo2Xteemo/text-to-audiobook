@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from app.application.pipeline.checkpoint import STAGE_CHAPTER, STAGE_NORMALIZED, CheckpointStore
@@ -83,12 +84,15 @@ async def assemble_ready_chapters(
     manifest: ChapterManifest,
     store: ChapterManifestStore,
     only_chunk_index: int | None = None,
+    contain_failure: Callable[[ChapterRecord, DomainError], bool] | None = None,
 ) -> None:
     """Write ``chapters/{ordinal}.ext`` for every span whose chunks are normalized.
 
     ``manifest`` is the in-memory copy for this run. The file is saved only when
     a span changes state, not once per chunk. A complete ``chapter-NNNN`` checkpoint
-    is not rebuilt. A failed assembly is recorded on that span and re-raised.
+    is not rebuilt. A failed assembly is recorded on that span and re-raised,
+    unless ``contain_failure`` accepts it. With that callback a span that already
+    failed is left alone until the job is retried.
     """
     if not manifest.chapters:
         return
@@ -97,16 +101,22 @@ async def assemble_ready_chapters(
             record.chunk_first <= only_chunk_index <= record.chunk_last
         ):
             continue
-        await _assemble_one(
-            audio=audio,
-            job=job,
-            record=record,
-            chunks=chunks,
-            workspace=workspace,
-            checkpoints=checkpoints,
-            manifest=manifest,
-            store=store,
-        )
+        if contain_failure is not None and record.status is ChapterStatus.FAILED:
+            continue
+        try:
+            await _assemble_one(
+                audio=audio,
+                job=job,
+                record=record,
+                chunks=chunks,
+                workspace=workspace,
+                checkpoints=checkpoints,
+                manifest=manifest,
+                store=store,
+            )
+        except DomainError as exc:
+            if contain_failure is None or not contain_failure(record, exc):
+                raise
 
 
 async def _assemble_one(
@@ -175,8 +185,7 @@ async def _assemble_one(
     record.file = relative
     record.duration_ms = duration_ms
     record.size_bytes = destination.stat().st_size
-    record.error_type = None
-    record.message = None
+    record.clear_error()
     _become(record, ChapterStatus.READY)
     _remember_engine(record, job)
     store.save(manifest)

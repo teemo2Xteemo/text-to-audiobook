@@ -1,8 +1,8 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from shutil import copyfile
 
-from app.domain.audio import AudioArtifact
+from app.domain.audio import AudioArtifact, ChapterMark
 from app.domain.jobs import OutputFormat
 
 
@@ -17,6 +17,8 @@ class FakeAudioProcessor:
         self.tempo_calls: list[tuple[Path, Path, float]] = []
         self.durations: dict[str, int] = {}
         self.default_duration_ms: int = 1000
+        self.m4b_calls: list[list[ChapterMark]] = []
+        self.m4b_error: Exception | None = None
 
     def set_duration(self, path: Path | str, duration_ms: int) -> None:
         self.durations[str(path)] = duration_ms
@@ -103,4 +105,25 @@ class FakeAudioProcessor:
         with destination.open("wb") as handle:
             for source in sources:
                 handle.write(source.read_bytes())
+        return AudioArtifact(path=destination)
+
+    async def export_m4b(
+        self,
+        sources: Sequence[Path],
+        chapters: Sequence[ChapterMark],
+        destination: Path,
+        *,
+        title: str,
+        bitrate_kbps: int,
+        timeout_seconds: float,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> AudioArtifact:
+        del title, bitrate_kbps, timeout_seconds
+        if self.m4b_error is not None:
+            raise self.m4b_error
+        self.m4b_calls.append(list(chapters))
+        if on_progress is not None:
+            on_progress(0.5)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"".join(source.read_bytes() for source in sources))
         return AudioArtifact(path=destination)

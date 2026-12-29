@@ -14,6 +14,12 @@ except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 from app.application.capabilities import engine_available, engine_label, refresh_engine_voices
+from app.application.m4b_export import book_title, m4b_path
+from app.application.pipeline.chapter_retry import (
+    failed_chapters_summary,
+    is_failed_chapters_message,
+    record_chapter_error,
+)
 from app.application.pipeline.checkpoint import CheckpointStore
 from app.application.pipeline.edge_fallback import (
     EDGE_ENGINE,
@@ -26,7 +32,13 @@ from app.application.pipeline.parse import is_srt_document, strip_srt
 from app.application.pipeline.subtitle_formats import detect_document_format
 from app.application.pipeline.tts import resolve_voice
 from app.domain.audio import SPEED_DEFAULT, ensure_valid_speed
-from app.domain.chapters import ChapterManifest, chapter_disk_name, display_filename
+from app.domain.chapters import (
+    ChapterManifest,
+    ChapterRequest,
+    ChapterStatus,
+    chapter_disk_name,
+    display_filename,
+)
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import (
     Job,
@@ -38,13 +50,16 @@ from app.domain.jobs import (
     is_terminal,
 )
 from app.domain.languages import AUTO_SOURCE_LANGUAGE, ensure_valid_languages
+from app.domain.m4b import M4bState, M4bStatus, chapters_signature
 from app.domain.ports import (
     ChapterManifestStore,
+    ChapterRequestStore,
     CheckpointStorage,
     DiskJobStore,
     JobQueue,
     JobStore,
     LanguageDetector,
+    M4bStateStore,
     SourceTextStorage,
     TTSProvider,
 )
@@ -52,6 +67,8 @@ from app.domain.subtitles import SUBTITLE_FORMATS, DocumentFormat
 from app.domain.translation_profile import TranslationProfile
 
 logger = logging.getLogger(__name__)
+# Crashes in a row that left the chapter requests exactly as they were.
+_MAX_STUCK_CHAPTER_RUNS = 3
 
 
 @dataclass(frozen=True)
@@ -98,6 +115,8 @@ class JobService:
         fallback_engine: str = EDGE_ENGINE,
         fallback_scope: str = "chapter",
         checkpoint_storage_factory: Callable[[Path], CheckpointStorage] | None = None,
+        chapter_requests_factory: Callable[[Path], ChapterRequestStore] | None = None,
+        m4b_state_factory: Callable[[Path], M4bStateStore] | None = None,
     ) -> None:
         self._jobs = jobs
         self._source_storage = source_storage
@@ -126,6 +145,8 @@ class JobService:
         self._fallback_engine = fallback_engine.strip().lower()
         self._fallback_scope = fallback_scope.strip().lower()
         self._checkpoint_storage_factory = checkpoint_storage_factory
+        self._chapter_requests_factory = chapter_requests_factory
+        self._m4b_state_factory = m4b_state_factory
 
     async def create(self, command: CreateJobCommand) -> Job:
         source_language = command.source_language.strip()
@@ -300,14 +321,13 @@ class JobService:
                 ErrorType.INVALID_INPUT, "document_format is only supported in subtitle mode"
             )
         document_format: DocumentFormat | None = None
-        source_name: str | None = None
+        source_name = sanitize_source_name(command.source_filename)
         if subtitle:
             detected = detect_document_format(text)
             if detected in SUBTITLE_FORMATS:
                 document_format = detected
             else:
                 document_format = _parse_document_format(command.document_format)
-            source_name = sanitize_source_name(command.source_filename)
 
         job_id = str(uuid.uuid4())
         job = Job(
@@ -404,6 +424,7 @@ class JobService:
             raise DomainError(ErrorType.INVALID_INPUT, "job not found")
         if job.status is not JobStatus.FAILED:
             raise DomainError(ErrorType.INVALID_INPUT, "job cannot be retried")
+        self._reject_while_chapters_run(job_id)
         assert_legal_transition(job.status, JobStatus.QUEUED)
         job = replace(
             job,
@@ -433,6 +454,171 @@ class JobService:
             },
         )
         return job
+
+    async def retry_chapter(
+        self, job_id: str, ordinal: int, *, force: bool = False, retranslate: bool = False
+    ) -> Job:
+        """Accept a retry of one chapter. The job keeps its status while that runs.
+
+        ``force`` reads a ready chapter again. Its current audio stays available
+        until the new file is complete. Without it, a ready chapter whose merge
+        failed is only merged into the book again.
+        """
+        job = await self._filesystem().get_job(job_id)
+        if job is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+        manifest = self.load_chapter_manifest(job_id)
+        record = None if manifest is None else manifest.by_ordinal(ordinal)
+        requests = self._chapter_requests(job_id)
+        if record is None or requests is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "chapter not found")
+        if not is_terminal(job.status):
+            raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
+        if record.status is ChapterStatus.READY and not force and not record.merge_failed:
+            raise DomainError(ErrorType.INVALID_INPUT, "chapter is already ready")
+        # A second click keeps the request that may already be running.
+        if ordinal not in {item.ordinal for item in requests.list()}:
+            requests.save(
+                ChapterRequest(ordinal=ordinal, force=force, retranslate=force and retranslate)
+            )
+        await self.enqueue_chapters(job_id)
+        logger.info(
+            "chapter_retry_enqueued",
+            extra={"job_id": job_id, "chunk_id": None, "ordinal": ordinal, "force": force},
+        )
+        return job
+
+    async def enqueue_chapters(self, job_id: str) -> None:
+        await self._queue.enqueue_chapters(job_id)
+
+    async def resume_chapters(self, job_id: str) -> bool:
+        """Queue the chapter retries that a stopped worker left behind."""
+        if not self.waiting_chapters(job_id):
+            return False
+        await self.enqueue_chapters(job_id)
+        return True
+
+    async def continue_chapters(self, job_id: str, meta: Mapping[str, object]) -> None:
+        """Queue the waiting retries again after a run crashed, a bounded number of times.
+
+        A run counts itself on the request before it works. If the requests look the
+        same as after the previous crash, that count could not be written either.
+        """
+        store = self._chapter_requests(job_id)
+        waiting = [] if store is None else store.list()
+        if store is None or not waiting:
+            return
+        state = ",".join(f"{item.ordinal}:{item.stalled_runs}" for item in waiting)
+        stuck = int(str(meta.get("stuck") or 0)) + 1 if meta.get("state") == state else 0
+        if stuck < _MAX_STUCK_CHAPTER_RUNS:
+            await self._queue.enqueue_chapters(job_id, meta={"state": state, "stuck": stuck})
+            return
+        logger.error("chapter_retry_given_up", extra={"job_id": job_id, "chunk_id": None})
+        manifests = self._chapter_manifest_factory
+        for request in waiting:
+            store.remove(request.ordinal)
+            if manifests is None:
+                continue
+            with suppress(DomainError):  # The disk may still be full.
+                record_chapter_error(
+                    manifests(self._job_directory(job_id)),
+                    request.ordinal,
+                    ErrorType.WORKER_FAILED,
+                    "the worker could not start this chapter",
+                )
+
+    async def _resume_exports(self, job_id: str) -> bool:
+        """Work on a finished job that a stopped worker or a lost queue left behind."""
+        resumed = await self.resume_chapters(job_id)
+        if self._m4b_state_factory is None:
+            return resumed
+        if self._m4b_store(job_id).load().status is not M4bStatus.BUILDING:
+            return resumed
+        await self._queue.enqueue_m4b(job_id)
+        return True
+
+    def waiting_chapters(self, job_id: str) -> set[int]:
+        requests = self._chapter_requests(job_id)
+        return set() if requests is None else {item.ordinal for item in requests.list()}
+
+    async def settle_after_chapters(self, job_id: str) -> None:
+        """Finish a failed job once its last chapter is ready, or refresh its message."""
+        job = await self._filesystem().get_job(job_id)
+        manifest = self.load_chapter_manifest(job_id)
+        if job is None or manifest is None or job.status is not JobStatus.FAILED:
+            return
+        total, ready, _ = manifest.counts()
+        if ready == total:
+            await self.retry(job_id)
+            return
+        summary = failed_chapters_summary(manifest)
+        if summary is None or not is_failed_chapters_message(job.message):
+            return
+        error_type, message, stage = summary
+        await self._jobs.save(
+            replace(job, error_type=error_type, message=message, error_stage=stage)
+        )
+
+    async def request_m4b(self, job_id: str) -> M4bState:
+        """Queue an M4B build, unless one is running or the file is current."""
+        view = await self.m4b_view(job_id)
+        if view.status in {M4bStatus.BUILDING, M4bStatus.READY}:
+            return view
+        manifest = self.load_chapter_manifest(job_id)
+        if manifest is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "job has no chapters")
+        total, ready, _ = manifest.counts()
+        if ready < total:
+            raise DomainError(ErrorType.INVALID_INPUT, "not every chapter is ready")
+        store = self._m4b_store(job_id)
+        building = M4bState(M4bStatus.BUILDING)
+        store.save(building)
+        try:
+            await self._queue.enqueue_m4b(job_id)
+        except Exception:
+            self.fail_m4b(job_id, "failed to enqueue the M4B build")
+            raise
+        return building
+
+    async def m4b_view(self, job_id: str) -> M4bState:
+        """The stored state, with a finished file checked against the chapters."""
+        if await self._filesystem().get_job(job_id) is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+        state = self._m4b_store(job_id).load()
+        if state.status is not M4bStatus.READY:
+            return state
+        if not self.m4b_file(job_id).is_file():
+            return M4bState(M4bStatus.ABSENT)
+        manifest = self.load_chapter_manifest(job_id)
+        if manifest is None or chapters_signature(manifest) != state.signature:
+            return replace(state, status=M4bStatus.STALE)
+        return state
+
+    def fail_m4b(self, job_id: str, message: str) -> None:
+        store = self._m4b_store(job_id)
+        if store.load().status is M4bStatus.BUILDING:
+            store.save(M4bState(M4bStatus.FAILED, message=message))
+
+    def m4b_file(self, job_id: str) -> Path:
+        return m4b_path(self._job_directory(job_id))
+
+    def m4b_download_name(self, job: Job) -> str:
+        return f"{book_title(job)}.m4b"
+
+    def _m4b_store(self, job_id: str) -> M4bStateStore:
+        if self._m4b_state_factory is None:
+            raise DomainError(ErrorType.PROVIDER_CONFIGURATION_ERROR, "M4B export is not set up")
+        return self._m4b_state_factory(self._job_directory(job_id))
+
+    def _chapter_requests(self, job_id: str) -> ChapterRequestStore | None:
+        factory = self._chapter_requests_factory
+        directory = self._job_directory(job_id)
+        return factory(directory) if factory is not None and directory.is_dir() else None
+
+    def _reject_while_chapters_run(self, job_id: str) -> None:
+        # A job run that finds the lock taken gives up, and the job would stay queued.
+        if self.waiting_chapters(job_id) or self._is_job_locked(job_id):
+            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
 
     def edge_fallback_offered(self) -> bool:
         """True when the explicit per-chapter Edge button is enabled. Never automatic."""
@@ -468,6 +654,8 @@ class JobService:
         if not self.edge_fallback_offered():
             raise DomainError(ErrorType.INVALID_INPUT, "edge fallback is not enabled")
         self._reject_unless_edge_continue(job)
+        if self.waiting_chapters(job_id):
+            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
         voice = await self._edge_voice_for(job)
         previous = ""
         with self._exclusive_job_lock(job_id) as held:
@@ -729,7 +917,11 @@ class JobService:
                     extra={"job_id": job_id, "chunk_id": None},
                 )
                 continue
-            if job is None or is_terminal(job.status):
+            if job is None:
+                continue
+            if is_terminal(job.status):
+                if await self._resume_exports(job_id):
+                    recovered.append(job_id)
                 continue
             if self._is_job_locked(job.id):
                 logger.info(

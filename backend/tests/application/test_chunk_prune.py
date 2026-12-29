@@ -105,7 +105,7 @@ def test_completed_job_with_an_unfinished_chapter_keeps_chunk_audio(tmp_path: Pa
         async def merge(self, sources, destination, **kwargs):  # type: ignore[no-untyped-def]
             artifact = await super().merge(sources, destination, **kwargs)
             if destination.name == "output.mp3":
-                store = FilesystemChapterManifest(destination.parent)
+                store = FilesystemChapterManifest(destination.parent.parent)
                 manifest = store.load()
                 assert manifest is not None
                 manifest.chapters[1].invalidate()
@@ -130,7 +130,7 @@ def test_missing_chapter_file_keeps_chunk_audio(tmp_path: Path) -> None:
         async def merge(self, sources, destination, **kwargs):  # type: ignore[no-untyped-def]
             artifact = await super().merge(sources, destination, **kwargs)
             if destination.name == "output.mp3":
-                (destination.parent / "chapters" / "0001.mp3").unlink()
+                (destination.parent.parent / "chapters" / "0001.mp3").unlink()
             return artifact
 
     job = _narrate_job()
@@ -146,7 +146,7 @@ def test_unreadable_manifest_keeps_chunk_audio(tmp_path: Path) -> None:
         async def merge(self, sources, destination, **kwargs):  # type: ignore[no-untyped-def]
             artifact = await super().merge(sources, destination, **kwargs)
             if destination.name == "output.mp3":
-                (destination.parent / "chapters.json").write_text("{", encoding="utf-8")
+                (destination.parent.parent / "chapters.json").write_text("{", encoding="utf-8")
             return artifact
 
     job = _narrate_job()
