@@ -34,6 +34,7 @@ from app.infrastructure.fake_audio import FakeAudioProcessor
 from app.infrastructure.ffmpeg_audio import FFmpegAudioProcessor
 from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.job_store import DualWriteJobStore
+from app.infrastructure.m4b_state_fs import FilesystemM4bState
 from app.infrastructure.redis_job_store import RedisJobCache
 from app.infrastructure.rq_queue import RQ_QUEUE_NAME, RQJobQueue
 from app.providers.translation.fake import FakeTranslationProvider
@@ -102,6 +103,7 @@ def build_job_service(settings: Settings) -> JobService:
         text_normalization_available=settings.text_normalization_enabled,
         chapter_manifest_factory=FilesystemChapterManifest,
         chapter_requests_factory=FilesystemChapterRequests,
+        m4b_state_factory=FilesystemM4bState,
         fallback_engine=settings.tts_fallback_engine,
         fallback_scope=settings.tts_fallback_scope,
         checkpoint_storage_factory=CheckpointFilesystem,
@@ -748,6 +750,7 @@ def _infrastructure(
     queue = RQJobQueue(
         Queue(RQ_QUEUE_NAME, connection=queue_client, default_timeout=timeout),
         job_timeout=timeout,
+        m4b_timeout=settings.m4b_build_timeout_seconds,
     )
     return filesystem, store, queue
 

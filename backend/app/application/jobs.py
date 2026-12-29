@@ -14,6 +14,7 @@ except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 from app.application.capabilities import engine_available, engine_label, refresh_engine_voices
+from app.application.m4b_export import book_title, m4b_path
 from app.application.pipeline.chapter_retry import (
     failed_chapters_summary,
     is_failed_chapters_message,
@@ -48,6 +49,7 @@ from app.domain.jobs import (
     is_terminal,
 )
 from app.domain.languages import AUTO_SOURCE_LANGUAGE, ensure_valid_languages
+from app.domain.m4b import M4bState, M4bStatus, chapters_signature
 from app.domain.ports import (
     ChapterManifestStore,
     ChapterRequestStore,
@@ -56,6 +58,7 @@ from app.domain.ports import (
     JobQueue,
     JobStore,
     LanguageDetector,
+    M4bStateStore,
     SourceTextStorage,
     TTSProvider,
 )
@@ -110,6 +113,7 @@ class JobService:
         fallback_scope: str = "chapter",
         checkpoint_storage_factory: Callable[[Path], CheckpointStorage] | None = None,
         chapter_requests_factory: Callable[[Path], ChapterRequestStore] | None = None,
+        m4b_state_factory: Callable[[Path], M4bStateStore] | None = None,
     ) -> None:
         self._jobs = jobs
         self._source_storage = source_storage
@@ -139,6 +143,7 @@ class JobService:
         self._fallback_scope = fallback_scope.strip().lower()
         self._checkpoint_storage_factory = checkpoint_storage_factory
         self._chapter_requests_factory = chapter_requests_factory
+        self._m4b_state_factory = m4b_state_factory
 
     async def create(self, command: CreateJobCommand) -> Job:
         source_language = command.source_language.strip()
@@ -311,14 +316,13 @@ class JobService:
                 ErrorType.INVALID_INPUT, "document_format is only supported in subtitle mode"
             )
         document_format: DocumentFormat | None = None
-        source_name: str | None = None
+        source_name = sanitize_source_name(command.source_filename)
         if subtitle:
             detected = detect_document_format(text)
             if detected in SUBTITLE_FORMATS:
                 document_format = detected
             else:
                 document_format = _parse_document_format(command.document_format)
-            source_name = sanitize_source_name(command.source_filename)
 
         job_id = str(uuid.uuid4())
         job = Job(
@@ -488,6 +492,16 @@ class JobService:
         await self.enqueue_chapters(job_id)
         return True
 
+    async def _resume_exports(self, job_id: str) -> bool:
+        """Work on a finished job that a stopped worker or a lost queue left behind."""
+        resumed = await self.resume_chapters(job_id)
+        if self._m4b_state_factory is None:
+            return resumed
+        if self._m4b_store(job_id).load().status is not M4bStatus.BUILDING:
+            return resumed
+        await self._queue.enqueue_m4b(job_id)
+        return True
+
     def waiting_chapters(self, job_id: str) -> set[int]:
         requests = self._chapter_requests(job_id)
         return set() if requests is None else {item.ordinal for item in requests.list()}
@@ -509,6 +523,57 @@ class JobService:
         await self._jobs.save(
             replace(job, error_type=error_type, message=message, error_stage=stage)
         )
+
+    async def request_m4b(self, job_id: str) -> M4bState:
+        """Queue an M4B build, unless one is running or the file is current."""
+        view = await self.m4b_view(job_id)
+        if view.status in {M4bStatus.BUILDING, M4bStatus.READY}:
+            return view
+        manifest = self.load_chapter_manifest(job_id)
+        if manifest is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "job has no chapters")
+        total, ready, _ = manifest.counts()
+        if ready < total:
+            raise DomainError(ErrorType.INVALID_INPUT, "not every chapter is ready")
+        store = self._m4b_store(job_id)
+        building = M4bState(M4bStatus.BUILDING)
+        store.save(building)
+        try:
+            await self._queue.enqueue_m4b(job_id)
+        except Exception:
+            self.fail_m4b(job_id, "failed to enqueue the M4B build")
+            raise
+        return building
+
+    async def m4b_view(self, job_id: str) -> M4bState:
+        """The stored state, with a finished file checked against the chapters."""
+        if await self._filesystem().get_job(job_id) is None:
+            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+        state = self._m4b_store(job_id).load()
+        if state.status is not M4bStatus.READY:
+            return state
+        if not self.m4b_file(job_id).is_file():
+            return M4bState(M4bStatus.ABSENT)
+        manifest = self.load_chapter_manifest(job_id)
+        if manifest is None or chapters_signature(manifest) != state.signature:
+            return replace(state, status=M4bStatus.STALE)
+        return state
+
+    def fail_m4b(self, job_id: str, message: str) -> None:
+        store = self._m4b_store(job_id)
+        if store.load().status is M4bStatus.BUILDING:
+            store.save(M4bState(M4bStatus.FAILED, message=message))
+
+    def m4b_file(self, job_id: str) -> Path:
+        return m4b_path(self._job_directory(job_id))
+
+    def m4b_download_name(self, job: Job) -> str:
+        return f"{book_title(job)}.m4b"
+
+    def _m4b_store(self, job_id: str) -> M4bStateStore:
+        if self._m4b_state_factory is None:
+            raise DomainError(ErrorType.PROVIDER_CONFIGURATION_ERROR, "M4B export is not set up")
+        return self._m4b_state_factory(self._job_directory(job_id))
 
     def _chapter_requests(self, job_id: str) -> ChapterRequestStore | None:
         factory = self._chapter_requests_factory
@@ -820,7 +885,7 @@ class JobService:
             if job is None:
                 continue
             if is_terminal(job.status):
-                if await self.resume_chapters(job_id):
+                if await self._resume_exports(job_id):
                     recovered.append(job_id)
                 continue
             if self._is_job_locked(job.id):

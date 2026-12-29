@@ -297,6 +297,16 @@ class ChapterRetryResponse(BaseModel):
     status: str
 
 
+class M4bResponse(BaseModel):
+    """``stale`` means a chapter changed after the build. The old file still downloads."""
+
+    job_id: str
+    status: str
+    progress: float = 0.0
+    message: str | None = None
+    download_url: str | None = None
+
+
 class TTSPreviewRequest(BaseModel):
     text: str
     voice: str

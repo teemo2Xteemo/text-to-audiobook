@@ -11,6 +11,8 @@ from app.domain.errors import DomainError, ErrorType
 RQ_PROCESS_JOB = "app.workers.process_job"
 RQ_PROCESS_CHAPTERS = "app.workers.process_chapters"
 RQ_ON_CHAPTERS_FAILURE = "app.workers.rq_failure.handle_chapters_failure"
+RQ_BUILD_M4B = "app.workers.build_m4b"
+RQ_ON_M4B_FAILURE = "app.workers.rq_failure.handle_m4b_failure"
 RQ_ON_FAILURE = "app.workers.rq_failure.handle_rq_failure"
 RQ_ON_SUCCESS = "app.workers.rq_continue.handle_rq_success"
 RQ_QUEUE_NAME = "jobs"
@@ -35,7 +37,15 @@ def _matches_domain(rq_job_id: str, job_id: str) -> bool:
 
 
 class RQJobQueue:
-    def __init__(self, queue: Queue, *, job_timeout: int, result_ttl: int | None = None) -> None:
+    def __init__(
+        self,
+        queue: Queue,
+        *,
+        job_timeout: int,
+        result_ttl: int | None = None,
+        m4b_timeout: int | None = None,
+    ) -> None:
+        self._m4b_timeout = m4b_timeout or job_timeout
         self._queue = queue
         self._job_timeout = job_timeout
         self._result_ttl = result_ttl
@@ -81,15 +91,25 @@ class RQJobQueue:
 
     async def enqueue_chapters(self, job_id: str) -> None:
         """Extra entries are harmless: a run with no waiting request ends at once."""
+        await self._enqueue_task(
+            RQ_PROCESS_CHAPTERS, job_id, "chapters", self._job_timeout, RQ_ON_CHAPTERS_FAILURE
+        )
+
+    async def enqueue_m4b(self, job_id: str) -> None:
+        await self._enqueue_task(RQ_BUILD_M4B, job_id, "m4b", self._m4b_timeout, RQ_ON_M4B_FAILURE)
+
+    async def _enqueue_task(
+        self, task: str, job_id: str, prefix: str, timeout: int, on_failure: str
+    ) -> None:
         payload: dict[str, object] = {
-            "job_id": f"chapters-{job_id}-{uuid.uuid4().hex[:8]}",
-            "job_timeout": self._job_timeout,
-            "on_failure": Callback(RQ_ON_CHAPTERS_FAILURE),
+            "job_id": f"{prefix}-{job_id}-{uuid.uuid4().hex[:8]}",
+            "job_timeout": timeout,
+            "on_failure": Callback(on_failure),
         }
         if self._result_ttl is not None:
             payload["result_ttl"] = self._result_ttl
         try:
-            await asyncio.to_thread(self._queue.enqueue, RQ_PROCESS_CHAPTERS, job_id, **payload)
+            await asyncio.to_thread(self._queue.enqueue, task, job_id, **payload)
         except Exception as exc:
             raise DomainError(ErrorType.STORAGE_FAILED, "failed to enqueue job") from exc
 

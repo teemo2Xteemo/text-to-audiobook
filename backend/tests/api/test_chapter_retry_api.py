@@ -13,6 +13,7 @@ from app.domain.jobs import Job, JobStatus, OutputFormat
 from app.infrastructure.chapter_manifest_fs import FilesystemChapterManifest
 from app.infrastructure.chapter_requests_fs import FilesystemChapterRequests
 from app.infrastructure.fs_storage import FilesystemJobStorage
+from app.infrastructure.m4b_state_fs import FilesystemM4bState
 from app.main import create_app
 from tests.fakes import InMemoryJobStore, InMemoryQueue
 
@@ -64,6 +65,7 @@ def client(tmp_path: Path, queue: InMemoryQueue) -> TestClient:
         disk_jobs=disk,
         chapter_manifest_factory=FilesystemChapterManifest,
         chapter_requests_factory=FilesystemChapterRequests,
+        m4b_state_factory=FilesystemM4bState,
     )
     app.state.store = store
     return TestClient(app)
@@ -137,3 +139,42 @@ def test_whole_job_retry_is_a_conflict_while_a_chapter_waits(client: TestClient)
     response = client.post(f"/api/jobs/{_ID}/retry")
     assert response.status_code == 409
     assert response.json()["message"] == "a chapter is still being generated"
+
+
+def test_m4b_needs_every_chapter_then_builds_and_downloads(
+    client: TestClient, queue: InMemoryQueue, tmp_path: Path
+) -> None:
+    from app.domain.m4b import M4bState, M4bStatus, chapters_signature
+
+    url = f"/api/jobs/{_ID}/m4b"
+    assert client.get(url).json()["status"] == "absent"
+    refused = client.post(url)
+    assert refused.status_code == 409
+    assert refused.json()["message"] == "not every chapter is ready"
+
+    workspace = tmp_path / "jobs" / _ID
+    manifest = ChapterManifest(
+        version=1,
+        max_chars=1200,
+        chapter_aware=True,
+        detector="v2",
+        chapters=[_record(1, ChapterStatus.READY), _record(2, ChapterStatus.READY)],
+    )
+    FilesystemChapterManifest(workspace).save(manifest)
+    accepted = client.post(url)
+    assert accepted.status_code == 202
+    assert accepted.json()["status"] == "building"
+    assert accepted.json()["download_url"] is None
+    assert queue.m4b_job_ids == [_ID]
+    assert client.get(f"{url}/file").status_code == 404
+
+    (workspace / "exports/book.m4b").write_bytes(b"book")
+    FilesystemM4bState(workspace).save(
+        M4bState(M4bStatus.READY, signature=chapters_signature(manifest), progress=1.0)
+    )
+    body = client.get(url).json()
+    assert (body["status"], body["download_url"]) == ("ready", f"{url}/file")
+    downloaded = client.get(f"{url}/file")
+    assert downloaded.content == b"book"
+    assert downloaded.headers["content-type"] == "audio/mp4"
+    assert "audiobook-11111111.m4b" in downloaded.headers["content-disposition"]

@@ -32,6 +32,7 @@ from app.api.schemas import (
     JobCreatedResponse,
     JobStatusResponse,
     LanguageCandidate,
+    M4bResponse,
     TTSPreviewRequest,
     TTSPreviewResponse,
 )
@@ -45,6 +46,7 @@ from app.domain.audio import TTSSettings, ensure_valid_speed
 from app.domain.chapters import ChapterManifest, ChapterStatus
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import Job, JobMode, JobStatus, OutputFormat
+from app.domain.m4b import M4bState, M4bStatus
 from app.domain.ports import LanguageDetector, TTSProvider
 from app.domain.subtitles import DocumentFormat
 
@@ -459,6 +461,64 @@ async def download_chapters_zip(
             "X-Chapters-Partial": "true" if partial else "false",
             "X-Chapters-Included": f"{included}/{total}",
         },
+    )
+
+
+@router.post("/api/jobs/{job_id}/m4b", status_code=202, response_model=M4bResponse)
+async def build_job_m4b(
+    job_id: str,
+    service: JobService = Depends(get_job_service),
+) -> M4bResponse:
+    """Start the export. Repeating the call while it builds or is current changes nothing."""
+    job = await _require_job(job_id, service)
+    try:
+        state = await service.request_m4b(job.id)
+    except DomainError as exc:
+        if exc.message in {"job has no chapters", "not every chapter is ready"}:
+            raise HTTPException(
+                status_code=409, detail=envelope(exc.error_type, exc.message)
+            ) from exc
+        raise
+    return _m4b_response(job, state)
+
+
+@router.get("/api/jobs/{job_id}/m4b", response_model=M4bResponse)
+async def get_job_m4b(
+    job_id: str,
+    service: JobService = Depends(get_job_service),
+) -> M4bResponse:
+    job = await _require_job(job_id, service)
+    return _m4b_response(job, await service.m4b_view(job.id))
+
+
+@router.get("/api/jobs/{job_id}/m4b/file")
+async def download_job_m4b(
+    job_id: str,
+    service: JobService = Depends(get_job_service),
+) -> FileResponse:
+    job = await _require_job(job_id, service)
+    path = service.m4b_file(job.id)
+    if not path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=envelope(ErrorType.INVALID_INPUT, "the M4B file has not been built"),
+        )
+    return FileResponse(
+        path,
+        media_type="audio/mp4",
+        filename=service.m4b_download_name(job),
+        content_disposition_type="attachment",
+    )
+
+
+def _m4b_response(job: Job, state: M4bState) -> M4bResponse:
+    has_file = state.status in {M4bStatus.READY, M4bStatus.STALE}
+    return M4bResponse(
+        job_id=job.id,
+        status=state.status.value,
+        progress=state.progress,
+        message=state.message,
+        download_url=f"/api/jobs/{job.id}/m4b/file" if has_file else None,
     )
 
 

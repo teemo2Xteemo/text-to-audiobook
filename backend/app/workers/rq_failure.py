@@ -38,6 +38,20 @@ def handle_chapters_failure(
         logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
 
 
+def handle_m4b_failure(
+    job: Any, connection: Any, exc_type: Any, exc_value: Any, traceback: Any
+) -> None:
+    """A killed export must not stay in ``building``."""
+    del connection, exc_type, exc_value, traceback
+    job_id = _domain_job_id(job)
+    if not job_id:
+        return
+    try:
+        build_job_service(Settings()).fail_m4b(job_id, "the M4B build was stopped")
+    except Exception:
+        logger.exception("rq_failure_callback_failed", extra={"job_id": job_id, "chunk_id": None})
+
+
 def handle_worker_exception(job: Any, exc_type: Any, exc_value: Any, traceback: Any) -> None:
     """RQ ``exception_handlers`` omit the connection argument used by ``on_failure``.
 

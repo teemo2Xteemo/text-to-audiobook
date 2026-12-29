@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     narrate_chapter_pause_ms: int = Field(default=1500, ge=0, le=10_000)
     # continue: a failed chapter does not stop the others. abort: the first failure ends the job.
     chapter_failure_mode: Literal["continue", "abort"] = "continue"
+    m4b_bitrate_kbps: int = Field(default=64, ge=16, le=320)
+    # A long book takes far longer than one pipeline run, so the export has its own limit.
+    m4b_build_timeout_seconds: int = Field(default=14_400, ge=60)
     text_normalizer_provider: str = Field(default="none")
     retry_max_attempts: int = Field(default=3, ge=1)
     retry_backoff_seconds: float = Field(default=1.0, ge=0.0)

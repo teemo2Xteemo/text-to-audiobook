@@ -47,3 +47,12 @@ class Voice:
 @dataclass(frozen=True)
 class AudioArtifact:
     path: Path
+
+
+@dataclass(frozen=True)
+class ChapterMark:
+    """One chapter marker inside a single-file audiobook."""
+
+    title: str
+    start_ms: int
+    end_ms: int

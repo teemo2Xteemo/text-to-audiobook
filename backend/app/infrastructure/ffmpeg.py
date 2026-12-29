@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from app.domain.audio import ChapterMark
 from app.domain.jobs import OutputFormat
 
 _CONCAT_LINE = "file '{path}'"
@@ -245,3 +247,77 @@ def tempo_argv(
         argv.extend(["-c:a", "pcm_s16le"])
     argv.append(str(destination))
     return argv
+
+
+_METADATA_SPECIAL = re.compile(r"([=;#\\])")
+
+
+def _metadata_value(text: str) -> str:
+    return _METADATA_SPECIAL.sub(r"\\\1", " ".join(text.split()))
+
+
+def m4b_metadata(title: str, chapters: Sequence[ChapterMark]) -> str:
+    """An ffmetadata file. Titles come from user text, so they never reach the argv."""
+    lines = [";FFMETADATA1", f"title={_metadata_value(title)}", "genre=Audiobook"]
+    for mark in chapters:
+        lines += [
+            "[CHAPTER]",
+            "TIMEBASE=1/1000",
+            f"START={mark.start_ms}",
+            f"END={mark.end_ms}",
+            f"title={_metadata_value(mark.title)}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def m4b_argv(
+    list_file: Path,
+    metadata_file: Path,
+    destination: Path,
+    *,
+    bitrate_kbps: int,
+    executable: str | None = None,
+) -> list[str]:
+    """Build an argv list that encodes the chapter files into one AAC book.
+
+    ``-progress`` writes ``out_time_us=`` lines to stdout while it runs.
+    """
+    binary = executable if executable is not None else (resolve_ffmpeg_executable() or "ffmpeg")
+    return [
+        binary,
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-loglevel",
+        "error",
+        "-progress",
+        "pipe:1",
+        "-y",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(list_file),
+        "-f",
+        "ffmetadata",
+        "-i",
+        str(metadata_file),
+        "-map",
+        "0:a",
+        "-map_metadata",
+        "1",
+        "-map_chapters",
+        "1",
+        "-c:a",
+        "aac",
+        "-b:a",
+        str(bitrate_kbps) + "k",
+        "-ac",
+        str(NORMALIZE_CHANNELS),
+        "-movflags",
+        "+faststart",
+        "-f",
+        "ipod",
+        str(destination),
+    ]
