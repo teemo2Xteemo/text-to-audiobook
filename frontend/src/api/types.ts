@@ -120,6 +120,16 @@ export type ChapterListItem = {
   download_url?: string | null;
   tts_engine?: string | null;
   note?: string | null;
+  /** Goes up each time a ready chapter is read again. */
+  generation?: number;
+};
+
+export type M4bState = {
+  job_id: string;
+  status: "absent" | "building" | "ready" | "stale" | "failed";
+  progress: number;
+  message?: string | null;
+  download_url?: string | null;
 };
 
 export type ChapterListResponse = {
@@ -131,6 +141,8 @@ export type ChapterListResponse = {
   offset: number;
   limit: number;
   partial: boolean;
+  /** Chapters waiting for or running a retry, on every page. */
+  regenerating?: number;
   items: ChapterListItem[];
 };
 

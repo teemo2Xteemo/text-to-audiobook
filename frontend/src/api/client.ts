@@ -8,6 +8,7 @@ import {
   type ChapterListResponse,
   type JobCreated,
   type JobStatusResponse,
+  type M4bState,
   type TTSPreviewPayload,
   type TTSPreviewResponse,
 } from "./types";
@@ -156,6 +157,33 @@ export async function getChapters(
   const suffix = params.size > 0 ? `?${params.toString()}` : "";
   const response = await fetch(requestUrl(`/api/jobs/${jobId}/chapters${suffix}`));
   return parseJson<ChapterListResponse>(response);
+}
+
+export async function retryJob(jobId: string): Promise<JobCreated> {
+  const response = await fetch(requestUrl(`/api/jobs/${jobId}/retry`), { method: "POST" });
+  return parseJson<JobCreated>(response);
+}
+
+export async function retryChapter(
+  jobId: string,
+  ordinal: number,
+  options: { force: boolean },
+): Promise<void> {
+  const response = await fetch(requestUrl(`/api/jobs/${jobId}/chapters/${ordinal}/retry`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ force: options.force, stages: ["tts"] }),
+  });
+  await parseJson<unknown>(response);
+}
+
+export async function getM4b(jobId: string): Promise<M4bState> {
+  return parseJson<M4bState>(await fetch(requestUrl(`/api/jobs/${jobId}/m4b`)));
+}
+
+export async function buildM4b(jobId: string): Promise<M4bState> {
+  const response = await fetch(requestUrl(`/api/jobs/${jobId}/m4b`), { method: "POST" });
+  return parseJson<M4bState>(response);
 }
 
 export async function createJob(input: CreateJobInput): Promise<JobCreated> {

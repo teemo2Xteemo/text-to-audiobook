@@ -35,6 +35,7 @@ export function jobFromView(view: JobView): JobStatusResponse | undefined {
 export function useJob(): JobView & {
   submit: (input: CreateJobInput) => Promise<void>;
   continueWithEdge: (jobId: string) => Promise<void>;
+  refresh: (jobId: string) => Promise<void>;
   continuing: boolean;
   continueError: string | null;
 } {
@@ -172,5 +173,17 @@ export function useJob(): JobView & {
     [applyJob],
   );
 
-  return { ...view, submit, continueWithEdge, continuing, continueError };
+  /** Read a finished job again. Polling resumes if it is running now. */
+  const refresh = useCallback(
+    async (jobId: string) => {
+      try {
+        await pollOnce(jobId);
+      } catch {
+        // The job on screen is still the last known state.
+      }
+    },
+    [pollOnce],
+  );
+
+  return { ...view, submit, refresh, continueWithEdge, continuing, continueError };
 }

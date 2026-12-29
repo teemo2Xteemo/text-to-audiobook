@@ -1854,3 +1854,16 @@ audio {
 .chapter-pager button:disabled {
   opacity: 0.45;
 }
+
+.chapter-error {
+  display: block;
+  color: var(--muted);
+}
+
+.m4b-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}

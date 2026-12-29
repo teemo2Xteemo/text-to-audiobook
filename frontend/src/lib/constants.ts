@@ -10,4 +10,5 @@ export const THEME_STORAGE_KEY = "audiobook_studio_theme";
 // MAX_UPLOAD_BYTES on the API is the source of truth (default 50 MiB).
 export const MAX_FILE_SIZE_BYTES = 52_428_800;
 export const ALLOWED_FILE_EXTENSIONS = [".txt", ".srt", ".vtt", ".ass"] as const;
-
+/** Chapter retries and the M4B build run after the job itself has ended. */
+export const CHAPTER_POLL_INTERVAL_MS = 2000;
