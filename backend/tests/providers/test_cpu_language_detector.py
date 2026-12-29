@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from langdetect import DetectorFactory
+from langdetect import DetectorFactory, detector_factory
 
 from app.domain.errors import DomainError, ErrorType
 from app.providers.language_detection.cpu import LANGDETECT_SEED, CpuLanguageDetector
@@ -185,3 +185,23 @@ def test_detect_candidates_runs_in_worker_thread(
     assert results == [("en-US", 0.99)]
     assert len(seen) == 1
     assert seen[0] is not main_thread
+
+
+def test_parallel_first_calls_wait_for_the_language_profiles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Right after start, langdetect must not answer from half-loaded profiles."""
+    monkeypatch.setattr(detector_factory, "_factory", None)
+    detector = CpuLanguageDetector()
+
+    async def detect_all() -> list[list[tuple[str, float]]]:
+        texts = [ENGLISH, CHINESE, VIETNAMESE, ENGLISH]
+        return await asyncio.gather(*(detector.detect_candidates(text) for text in texts))
+
+    results = asyncio.run(detect_all())
+    assert [found[0][0] if found else None for found in results] == [
+        "en-US",
+        "zh-CN",
+        "vi-VN",
+        "en-US",
+    ]

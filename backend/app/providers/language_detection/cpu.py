@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 from langdetect import DetectorFactory, LangDetectException, detect_langs
+from langdetect.detector_factory import init_factory
+from langdetect.language import Language
 
 from app.domain.errors import DomainError, ErrorType
 from app.domain.languages import LanguageDetection
 
 # Fixed seed so sequential detect() calls are deterministic in tests.
 LANGDETECT_SEED = 0
+
+_PROFILES_LOCK = threading.Lock()
 
 _SET_SOURCE_MESSAGE = "could not detect source language; set source_language explicitly"
 
@@ -63,6 +68,14 @@ def _configure_seed() -> None:
     DetectorFactory.seed = LANGDETECT_SEED
 
 
+def _detect_langs(text: str) -> list[Language]:
+    # langdetect publishes its factory before the profiles are loaded. A second thread
+    # would then compare the text with only the languages loaded so far.
+    with _PROFILES_LOCK:
+        init_factory()
+    return detect_langs(text)
+
+
 class CpuLanguageDetector:
     """CPU detector for ``source_language=auto``. Threshold is adapter/config, not domain."""
 
@@ -79,7 +92,7 @@ class CpuLanguageDetector:
         if not stripped:
             raise DomainError(ErrorType.INVALID_INPUT, _SET_SOURCE_MESSAGE)
         try:
-            candidates = detect_langs(stripped)
+            candidates = _detect_langs(stripped)
         except LangDetectException as exc:
             raise DomainError(ErrorType.INVALID_INPUT, _SET_SOURCE_MESSAGE) from exc
         if not candidates:
@@ -101,7 +114,7 @@ class CpuLanguageDetector:
         if not stripped:
             return []
         try:
-            candidates = detect_langs(stripped)
+            candidates = _detect_langs(stripped)
         except LangDetectException:
             return []
         results: list[tuple[str, float]] = []
