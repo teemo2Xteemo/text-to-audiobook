@@ -230,38 +230,42 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
                   <td>
                     {item.status}
                     {item.tts_engine ? ` · ${item.tts_engine}` : ""}
-                    {item.message ? <small className="chapter-error">{item.message}</small> : null}
+                    {item.message && item.status !== "generating" ? (
+                      <small className="chapter-error">{item.message}</small>
+                    ) : null}
                   </td>
-                  <td className="chapter-actions">
-                    {playHref ? (
-                      <button
-                        type="button"
-                        className="btn-download"
-                        onClick={() => setPlaying(playHref)}
-                      >
-                        Play
-                      </button>
-                    ) : null}
-                    {href ? (
-                      <a className="btn-download" href={href} download={item.filename}>
-                        Download
-                      </a>
-                    ) : null}
-                    {canRetry ? (
-                      <button
-                        type="button"
-                        className="btn-download"
-                        aria-label={`${again ? "Regenerate" : "Retry"} chapter ${item.ordinal}`}
-                        onClick={() =>
-                          void runRetry(
-                            () => retryChapter(job.job_id, item.ordinal, { force: again }),
-                            () => setReload((current) => current + 1),
-                          )
-                        }
-                      >
-                        {again ? "Regenerate" : "Retry"}
-                      </button>
-                    ) : null}
+                  <td>
+                    <div className="chapter-actions">
+                      {playHref ? (
+                        <button
+                          type="button"
+                          className="btn-download"
+                          onClick={() => setPlaying(playHref)}
+                        >
+                          Play
+                        </button>
+                      ) : null}
+                      {href ? (
+                        <a className="btn-download" href={href} download={item.filename}>
+                          Download
+                        </a>
+                      ) : null}
+                      {canRetry ? (
+                        <button
+                          type="button"
+                          className="btn-download"
+                          aria-label={`${again ? "Regenerate" : "Retry"} chapter ${item.ordinal}`}
+                          onClick={() =>
+                            void runRetry(
+                              () => retryChapter(job.job_id, item.ordinal, { force: again }),
+                              () => setReload((current) => current + 1),
+                            )
+                          }
+                        >
+                          {again ? "Regenerate" : "Retry"}
+                        </button>
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               );

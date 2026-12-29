@@ -1831,8 +1831,14 @@ audio {
 
 .chapter-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
-  justify-content: flex-end;
+  min-width: 8.5rem;
+}
+
+.chapter-actions .btn-download {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.75rem;
 }
 
 .chapter-pager {

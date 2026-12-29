@@ -170,6 +170,7 @@ describe("ChapterList", () => {
         },
       ]);
       expect(await screen.findByText("generating")).toBeInTheDocument();
+      expect(screen.queryByText("tts failed")).not.toBeInTheDocument();
       expect(onChaptersChanged).not.toHaveBeenCalled();
 
       await act(async () => {
