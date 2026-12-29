@@ -648,7 +648,7 @@ def test_boot_recovers_then_listens(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_listen_uses_settings_timeout_and_failure_handler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.workers.rq_failure import handle_worker_exception
+    from app.workers.rq_failure import handle_work_horse_killed, handle_worker_exception
 
     captured: dict[str, object] = {}
 
@@ -668,8 +668,10 @@ def test_listen_uses_settings_timeout_and_failure_handler(
             queues: object,
             connection: object = None,
             exception_handlers: object = None,
+            work_horse_killed_handler: object = None,
         ) -> None:
             captured["handlers"] = exception_handlers
+            captured["killed"] = work_horse_killed_handler
 
         def work(self) -> None:
             captured["work"] = True
@@ -684,6 +686,7 @@ def test_listen_uses_settings_timeout_and_failure_handler(
     _listen(settings)
     assert captured["queue"] == ("jobs", 2400)
     assert captured["handlers"] == [handle_worker_exception]
+    assert captured["killed"] is handle_work_horse_killed
     assert captured["work"] is True
 
 

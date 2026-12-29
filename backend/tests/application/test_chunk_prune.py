@@ -57,7 +57,8 @@ def test_timed_srt_job_drops_every_intermediate_audio_file(tmp_path: Path) -> No
     job = _job(target_language="en-US", output_format=OutputFormat.WAV)
     audio = FakeAudioProcessor()
     # More than 3 s of drift, so the timeline also writes a tempo file.
-    audio.set_duration("chunk-001.wav", 9000)
+    # The decoded copy has its own name: in a WAV job the raw voice file is chunk-001.wav.
+    audio.set_duration("chunk-001.speech.wav", 9000)
     orchestrator, workspace, *_ = _orchestrator(
         tmp_path, job=job, languages=["en-US"], audio=audio, prune_chunk_audio=True
     )
@@ -105,7 +106,7 @@ def test_completed_job_with_an_unfinished_chapter_keeps_chunk_audio(tmp_path: Pa
         async def merge(self, sources, destination, **kwargs):  # type: ignore[no-untyped-def]
             artifact = await super().merge(sources, destination, **kwargs)
             if destination.name == "output.mp3":
-                store = FilesystemChapterManifest(destination.parent.parent)
+                store = FilesystemChapterManifest(destination.parents[2])
                 manifest = store.load()
                 assert manifest is not None
                 manifest.chapters[1].invalidate()
@@ -130,7 +131,7 @@ def test_missing_chapter_file_keeps_chunk_audio(tmp_path: Path) -> None:
         async def merge(self, sources, destination, **kwargs):  # type: ignore[no-untyped-def]
             artifact = await super().merge(sources, destination, **kwargs)
             if destination.name == "output.mp3":
-                (destination.parent.parent / "chapters" / "0001.mp3").unlink()
+                (destination.parents[2] / "chapters" / "0001.mp3").unlink()
             return artifact
 
     job = _narrate_job()
@@ -146,7 +147,7 @@ def test_unreadable_manifest_keeps_chunk_audio(tmp_path: Path) -> None:
         async def merge(self, sources, destination, **kwargs):  # type: ignore[no-untyped-def]
             artifact = await super().merge(sources, destination, **kwargs)
             if destination.name == "output.mp3":
-                (destination.parent.parent / "chapters.json").write_text("{", encoding="utf-8")
+                (destination.parents[2] / "chapters.json").write_text("{", encoding="utf-8")
             return artifact
 
     job = _narrate_job()

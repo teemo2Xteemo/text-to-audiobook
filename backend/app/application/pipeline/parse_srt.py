@@ -1,12 +1,21 @@
 import html
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from app.domain.srt import SRTCue
 
-_TIMECODE_LINE_RE = re.compile(
-    r"^\s*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})"
+_TIME = r"(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.;:](\d{1,3})"
+# Hand-edited files often hold ``->``, a long dash or a wrong decimal mark.
+_ARROW = r"\s*(?:-+|[–—])>\s*"
+_TIMECODE_LINE_RE = re.compile(rf"^\s*{_TIME}{_ARROW}{_TIME}")
+_STRICT_TIMECODE_LINE_RE = re.compile(
+    r"^\s*(?:\d+:)?\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*(?:\d+:)?\d{2}:\d{2}[,.]\d{1,3}"
 )
+# Two times with something like an arrow between them. The first one has seconds, so
+# a schedule ("09:00 - 10:30") is not a timecode.
+_TIMECODE_LIKE_RE = re.compile(r"^\s*\d+:\d+[:.,;]\d[\d:.,;]*\s*(?:[-–—=]+>?|>)\s*\d+:\d")
+_VTT_COMMENT_RE = re.compile(r"^(?:NOTE|STYLE|REGION)(?:\s|$)")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _ASS_TAG_RE = re.compile(r"\{[^}]*\}")
 _BRACKET_CUE_RE = re.compile(r"^\s*(?:\[[^\]]+\]|[♪♫][^♪♫]*[♪♫])\s*$")
@@ -66,6 +75,109 @@ def parse_timecode_line(line: str) -> tuple[int, int] | None:
     return start, end
 
 
+def is_strict_timecode_line(line: str) -> bool:
+    """True when every player accepts the line. ``parse_timecode_line`` also reads typos."""
+    return _STRICT_TIMECODE_LINE_RE.match(line) is not None
+
+
+def is_vtt_text(text: str) -> bool:
+    return text.lstrip("\ufeff").lstrip()[:6].upper() == "WEBVTT"
+
+
+def is_vtt_comment(first_line: str) -> bool:
+    """A NOTE, STYLE or REGION block, which is never spoken."""
+    return _VTT_COMMENT_RE.match(first_line.strip()) is not None
+
+
+def is_timecode_like(line: str) -> bool:
+    return _TIMECODE_LIKE_RE.match(line) is not None
+
+
+def find_unreadable_timecode(text: str) -> tuple[int, str] | None:
+    """The first broken timecode of a subtitle file, as ``(line number, line)``.
+
+    Only the place where a timecode belongs is checked, the start of a block or
+    the line after its number, so a time range inside the dialogue is fine.
+    """
+    previous = ["", ""]
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    for number, line in enumerate(normalized.split("\n"), start=1):
+        expected = not previous[1] or (previous[1].isdigit() and not previous[0])
+        if expected and is_timecode_like(line) and parse_timecode_line(line) is None:
+            return number, line.strip()
+        previous = [previous[1], line.strip()]
+    return None
+
+
+@dataclass(frozen=True)
+class TimedBlock:
+    """One cue as written: its number when it has one, its times and its text lines."""
+
+    index: int | None
+    start_ms: int
+    end_ms: int
+    lines: tuple[str, ...]
+
+
+def timed_blocks(text: str) -> list[TimedBlock]:
+    """Split SRT or WebVTT text at its timecodes.
+
+    A blank line inside a cue keeps the text after it, and a missing blank line
+    between two cues does not join them. The line right above a timecode is the
+    cue's id. Text before the first timecode is a file header.
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip()
+    vtt = is_vtt_text(normalized)
+    blocks: list[TimedBlock] = []
+    index: int | None = None
+    timing: tuple[int, int] | None = None
+    lines: list[str] = []
+    in_comment = False
+
+    def flush() -> None:
+        if timing is not None:
+            blocks.append(TimedBlock(index, *timing, tuple(line for line in lines if line)))
+
+    for raw_line in normalized.split("\n"):
+        line = raw_line.strip()
+        after_blank = not lines[-1] if lines else timing is None
+        if vtt and after_blank and is_vtt_comment(line):
+            in_comment = True
+        if in_comment:
+            if line:
+                continue
+            in_comment = False
+        parsed = parse_timecode_line(line)
+        if parsed is None:
+            lines.append(line)
+            continue
+        cue_id = _pop_cue_id(lines, blocks_seen=len(blocks) + (timing is not None))
+        flush()
+        index, timing, lines = cue_id, parsed, []
+    flush()
+    return blocks
+
+
+def _pop_cue_id(lines: list[str], *, blocks_seen: int) -> int | None:
+    """Remove the id line that belongs to the next timecode. Returns it when numeric."""
+    if lines and lines[-1]:
+        is_next_number = lines[-1] == str(blocks_seen + 1)
+        # Right after a timecode ``lines`` is empty, so a single line is that cue's text.
+        only_text = len(lines) == 1 and blocks_seen > 0 and not is_next_number
+        if only_text:
+            return None
+        if lines[-1].isdecimal():
+            return int(lines.pop())
+        if len(lines) == 1 or not lines[-2]:
+            lines.pop()
+        return None
+    filled = [position for position, line in enumerate(lines) if line]
+    # A blank line between the number and its timecode. Only the expected number counts.
+    if len(filled) > 1 and lines[filled[-1]] == str(blocks_seen + 1):
+        return int(lines.pop(filled[-1]))
+    return None
+
+
 def format_srt_timecode(ms: int) -> str:
     total_ms = max(0, ms)
     hours = total_ms // 3600000
@@ -78,44 +190,15 @@ def format_srt_timecode(ms: int) -> str:
 
 
 def parse_srt_cues(text: str) -> list[SRTCue]:
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip()
-    if not normalized:
-        return []
-
-    blocks = re.split(r"\n{2,}", normalized)
     cues: list[SRTCue] = []
 
-    for block in blocks:
-        lines = [line.strip() for line in block.split("\n")]
-        tc_index: int | None = None
-        tc_match: re.Match[str] | None = None
-
-        for idx, line in enumerate(lines):
-            match = _TIMECODE_LINE_RE.match(line)
-            if match:
-                tc_index = idx
-                tc_match = match
-                break
-
-        if tc_index is None or tc_match is None:
-            continue
-
-        cue_index = len(cues) + 1
-        if tc_index > 0:
-            candidate_index = lines[tc_index - 1]
-            if candidate_index.isdigit():
-                cue_index = int(candidate_index)
-
-        start_ms = _timecode_to_ms(
-            tc_match.group(1), tc_match.group(2), tc_match.group(3), tc_match.group(4)
-        )
-        end_ms = _timecode_to_ms(
-            tc_match.group(5), tc_match.group(6), tc_match.group(7), tc_match.group(8)
-        )
+    for block in timed_blocks(text):
+        cue_index = block.index if block.index is not None else len(cues) + 1
+        start_ms, end_ms = block.start_ms, block.end_ms
 
         text_lines: list[str] = []
         had_text = False
-        for line in lines[tc_index + 1 :]:
+        for line in block.lines:
             cleaned = _HTML_TAG_RE.sub("", line)
             cleaned = _ASS_TAG_RE.sub("", cleaned).strip()
             cleaned = html.unescape(cleaned).strip()

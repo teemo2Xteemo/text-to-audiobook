@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -291,3 +292,18 @@ def test_redis_job_cache_runs_sync_client_in_worker_thread() -> None:
     asyncio.run(cache.delete(job.id))
     assert len(seen_threads) == 3
     assert all(thread is not main_thread for thread in seen_threads)
+
+
+def test_filesystem_lists_jobs_in_submission_order(tmp_path: Path) -> None:
+    storage = FilesystemJobStorage(tmp_path)
+    submitted = [
+        "99999999-9999-9999-9999-999999999999",
+        "11111111-1111-1111-1111-111111111111",
+        "55555555-5555-5555-5555-555555555555",
+    ]
+    for position, job_id in enumerate(submitted):
+        asyncio.run(storage.write_source(job_id, "text"))
+        source = tmp_path / "jobs" / job_id / "source.txt"
+        os.utime(source, (1_000 + position, 1_000 + position))
+        asyncio.run(storage.save_job(_job(job_id)))
+    assert asyncio.run(storage.list_job_ids()) == submitted

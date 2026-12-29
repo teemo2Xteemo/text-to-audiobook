@@ -82,7 +82,16 @@ class FilesystemJobStorage:
             if not (directory / _STATUS_FILENAME).is_file():
                 continue
             ids.append(entry.name)
-        return sorted(ids)
+        # Submission order, so a restart does not reshuffle the queue. The source is
+        # written once, when the job is created.
+        return sorted(ids, key=lambda job_id: (self._submitted_at(jobs_root / job_id), job_id))
+
+    @staticmethod
+    def _submitted_at(directory: Path) -> int:
+        try:
+            return (directory / _SOURCE_FILENAME).stat().st_mtime_ns
+        except OSError:
+            return 0
 
     def _job_dir(self, job_id: str) -> Path:
         jobs_root = (self._root / "jobs").resolve()

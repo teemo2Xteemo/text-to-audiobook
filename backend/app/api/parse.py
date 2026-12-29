@@ -191,7 +191,7 @@ async def _parse_json(request: Request, max_upload_bytes: int) -> CreateJobComma
         parsed = CreateJobJsonBody.model_validate(payload)
     except ValidationError as exc:
         raise DomainError(ErrorType.INVALID_INPUT, validation_message(list(exc.errors()))) from exc
-    text, _ = await _decode_source_text_async(parsed.text.encode("utf-8"), max_upload_bytes)
+    text, _ = await _decode_source_text_async(_encode_text(parsed.text), max_upload_bytes)
     source_language = parsed.source_language.strip()
     target_language = parsed.target_language.strip()
     if parsed.mode in {JobMode.TRANSLATE, JobMode.SUBTITLE}:
@@ -235,7 +235,7 @@ async def _parse_multipart(request: Request, max_upload_bytes: int) -> CreateJob
         text = await _read_upload(upload, max_upload_bytes)
     else:
         assert isinstance(text_value, str)
-        text, _ = await _decode_source_text_async(text_value.encode("utf-8"), max_upload_bytes)
+        text, _ = await _decode_source_text_async(_encode_text(text_value), max_upload_bytes)
 
     mode_raw = _optional_form_string(form.get("mode")) or JobMode.TRANSLATE.value
     try:
@@ -335,7 +335,7 @@ async def parse_detect_language(request: Request, max_upload_bytes: int) -> str:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             raise DomainError(ErrorType.INVALID_INPUT, "text is required")
-        encoded = text.encode("utf-8")
+        encoded = _encode_text(text)
         if len(encoded) > max_upload_bytes:
             raise _payload_too_large(len(encoded), max_upload_bytes)
         return text
@@ -357,7 +357,7 @@ async def parse_detect_language(request: Request, max_upload_bytes: int) -> str:
             text, _ = await _decode_source_text_async(raw, max_upload_bytes)
         else:
             assert isinstance(text_value, str)
-            text, _ = await _decode_source_text_async(text_value.encode("utf-8"), max_upload_bytes)
+            text, _ = await _decode_source_text_async(_encode_text(text_value), max_upload_bytes)
 
         if not text.strip():
             raise DomainError(ErrorType.INVALID_INPUT, "text is required")
@@ -390,7 +390,7 @@ async def parse_analyze(request: Request, settings: Settings) -> tuple[str, str]
         if not isinstance(text_val, str) or not text_val.strip():
             raise DomainError(ErrorType.INVALID_INPUT, "text is required")
         text, encoding = await _decode_source_text_async(
-            text_val.encode("utf-8"), settings.max_upload_bytes
+            _encode_text(text_val), settings.max_upload_bytes
         )
         if not text.strip():
             raise DomainError(ErrorType.INVALID_INPUT, "text is required")
@@ -414,7 +414,7 @@ async def parse_analyze(request: Request, settings: Settings) -> tuple[str, str]
         else:
             assert isinstance(text_value, str)
             text, encoding = await _decode_source_text_async(
-                text_value.encode("utf-8"), settings.max_upload_bytes
+                _encode_text(text_value), settings.max_upload_bytes
             )
 
         if not text.strip():
@@ -425,6 +425,17 @@ async def parse_analyze(request: Request, settings: Settings) -> tuple[str, str]
         ErrorType.INVALID_INPUT,
         "content type must be application/json or multipart/form-data",
     )
+
+
+def _encode_text(text: str) -> bytes:
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        # JSON may carry half of an emoji, which is not valid text.
+        raise DomainError(
+            ErrorType.INVALID_INPUT,
+            f"text has a broken character at position {exc.start + 1}",
+        ) from exc
 
 
 async def _decode_source_text_async(
@@ -459,11 +470,15 @@ def _decode_source_text(raw: bytes, max_upload_bytes: int | None = None) -> tupl
         try:
             text = raw.decode("utf-8")
             encoding = "utf-8"
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as decode_error:
             matches = charset_normalizer.from_bytes(raw)
             selected_match = _select_charset_match(matches)
             if selected_match is None:
-                raise DomainError(ErrorType.INVALID_INPUT, "source text has unsupported encoding")
+                raise DomainError(
+                    ErrorType.INVALID_INPUT,
+                    "source text has unsupported encoding: byte "
+                    f"{decode_error.start + 1} is not valid UTF-8; save the file as UTF-8",
+                ) from decode_error
             try:
                 text = str(selected_match)
                 encoding = selected_match.encoding

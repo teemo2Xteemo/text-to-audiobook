@@ -77,7 +77,7 @@ def test_get_job_subtitles(
     content_type = response.headers["content-type"]
     assert "text/plain" in content_type or "subrip" in content_type
     assert "00:00:01,000 -->" in response.text
-    assert f"{job_id}.srt" in response.headers.get("content-disposition", "")
+    assert f"audiobook-{job_id[:8]}.srt" in response.headers.get("content-disposition", "")
 
 
 def test_get_job_subtitles_missing_srt_returns_404(

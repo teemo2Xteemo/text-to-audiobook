@@ -88,6 +88,7 @@ _NEW_BOOK_MIN_PREVIOUS = 4
 _DELIMS = set(":：、.·-_/\u2013\u2014「」『』【】《》〈〉()（）[]\"'")
 _CLAUSE_PUNCT = set(',，;；"“”')
 _SENTENCE_END = set("。！？")
+_PUNCTUATED_ZH_MAX = 30
 
 _ZH_LINE = re.compile(
     r"^第\s*(?P<num>[0-9０-９零一二三四五六七八九十百千万两〇]+)\s*"
@@ -307,17 +308,21 @@ def _tail_is_prose(title: str, *, lang: str, had_delimiter: bool) -> bool:
 
 
 def _chinese_title_ok(line: str, unit: str, after: str) -> bool:
-    if any(mark in line for mark in _SENTENCE_END):
+    if "。" in line:
         return False
     delim, title = _split_tail(after)
     if not after.strip():
         return True
-    if delim:
-        if delim in _CLAUSE_PUNCT:
+    if delim in _CLAUSE_PUNCT:
+        return False
+    if delim or after[:1].isspace():
+        # A short title may be a question, a shout or a quote. Commas are only read as
+        # part of a title after 章: the other units also start ordinary sentences.
+        if any(char in line for char in _SENTENCE_END) and len(line) > _PUNCTUATED_ZH_MAX:
             return False
-        return not any(char in title for char in _CLAUSE_PUNCT)
-    if after[:1].isspace():
-        return not any(char in title for char in _CLAUSE_PUNCT)
+        if not any(char in title for char in _CLAUSE_PUNCT):
+            return True
+        return unit == "章" and len(line) <= _PUNCTUATED_ZH_MAX and line[-1] not in ",，;；"
     if unit != "章" or len(line) > _GLUED_ZHANG_MAX:
         return False
     glued_punct = _CLAUSE_PUNCT | _SENTENCE_END | set("!?")
@@ -400,8 +405,6 @@ def _role_for(lang: str, unit: str) -> str:
 def _match_line(line: str) -> tuple[str, re.Match[str]] | None:
     if not line or len(line) > _SOFT_MAX_HEADING_LEN:
         return None
-    if line.endswith(("。", "！", "？")):
-        return None
     for lang, pattern in (("zh", _ZH_LINE), ("vi", _VI_LINE), ("en", _EN_LINE)):
         matched = pattern.match(line)
         if matched is None:
@@ -410,6 +413,8 @@ def _match_line(line: str) -> tuple[str, re.Match[str]] | None:
             if not _chinese_title_ok(line, matched.group("unit"), matched.group("after")):
                 return None
         else:
+            if line[-1] in _SENTENCE_END:
+                return None
             delim, title = _split_tail(matched.group("after"))
             if _tail_is_prose(title, lang=lang, had_delimiter=bool(delim)):
                 return None

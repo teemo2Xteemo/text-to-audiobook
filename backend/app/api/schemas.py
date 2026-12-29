@@ -27,6 +27,8 @@ class JobStatusResponse(BaseModel):
     chunk_total: int
     error_type: str | None
     message: str | None
+    # The stage a failed job stopped in. ``stage`` is only "failed" by then.
+    error_stage: str | None = None
     source_language: str
     target_language: str
     voice: str | None
@@ -89,6 +91,7 @@ class JobStatusResponse(BaseModel):
             chunk_total=job.chunk_total,
             error_type=job.error_type.value if job.error_type is not None else None,
             message=job.message,
+            error_stage=job.error_stage,
             source_language=job.source_language,
             target_language=job.target_language,
             voice=job.voice,

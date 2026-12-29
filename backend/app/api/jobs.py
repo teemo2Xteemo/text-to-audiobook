@@ -7,6 +7,7 @@ import time
 import uuid
 from collections import defaultdict
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -49,6 +50,8 @@ from app.domain.jobs import Job, JobMode, JobStatus, OutputFormat
 from app.domain.m4b import M4bState, M4bStatus
 from app.domain.ports import LanguageDetector, TTSProvider
 from app.domain.subtitles import DocumentFormat
+
+_MIN_LETTERS_TO_TELL = 20
 
 router = APIRouter()
 
@@ -148,7 +151,7 @@ async def download_job_audio(
     return FileResponse(
         path,
         media_type=_MEDIA_TYPES[job.output_format],
-        filename=f"{job.id}.{job.output_format.value}",
+        filename=service.download_name(job, f".{job.output_format.value}"),
         content_disposition_type="inline",
     )
 
@@ -179,7 +182,7 @@ async def download_job_subtitles(
     return FileResponse(
         path,
         media_type="application/x-subrip",
-        filename=f"{job.id}.srt",
+        filename=service.download_name(job, ".srt"),
         content_disposition_type="attachment",
     )
 
@@ -452,12 +455,12 @@ async def download_chapters_zip(
     included = len(entries)
     partial = included < total
 
-    filename = f"{job.id}-chapters.zip"
+    filename = quote(service.download_name(job, " chapters.zip"))
     return StreamingResponse(
         iter_stored_zip(entries),
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": f"attachment; filename*=utf-8''{filename}",
             "X-Chapters-Partial": "true" if partial else "false",
             "X-Chapters-Included": f"{included}/{total}",
         },
@@ -588,6 +591,18 @@ def _chapter_items(
     return items
 
 
+def _is_too_short_to_tell(sample: str) -> bool:
+    """The detector is very sure of itself even on two words, and often wrong.
+
+    Only alphabets with letter case are shared by many languages. A few Chinese,
+    Korean or Thai characters already say enough.
+    """
+    letters = [char for char in sample if char.isalpha()]
+    return len(letters) < _MIN_LETTERS_TO_TELL and all(
+        char.islower() or char.isupper() for char in letters
+    )
+
+
 async def _resolve_language_candidates(
     sample: str,
     detector: LanguageDetector,
@@ -607,7 +622,7 @@ async def _resolve_language_candidates(
     if candidates:
         top_lang = candidates[0].language
         top_conf = candidates[0].confidence
-        needs_confirmation = top_conf < threshold
+        needs_confirmation = top_conf < threshold or _is_too_short_to_tell(sample)
     else:
         top_lang = "unknown"
         top_conf = 0.0

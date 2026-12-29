@@ -12,7 +12,7 @@ from app.domain.ports import AudioProcessor, ChapterManifestStore
 
 logger = logging.getLogger(__name__)
 
-# Everything the pipeline writes under audio/: raw, .normalized, .speed, .tempo, .wav
+# Everything the pipeline writes under audio/: raw, .normalized, .speed, .tempo, .speech
 # per chunk, plus the silence placed between narrated chapters.
 _INTERMEDIATE_AUDIO = ("chunk-*", "chapter-pause.*")
 

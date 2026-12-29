@@ -1,11 +1,15 @@
+import html
 import re
 
 from app.application.pipeline.merge_srt import is_sentence_terminal
 from app.application.pipeline.parse_srt import (
     INLINE_SOUND_EFFECT_RE,
     is_sound_effect_line,
+    is_timecode_like,
+    is_vtt_text,
     merge_rolling_cue,
     parse_timecode_line,
+    timed_blocks,
 )
 from app.domain.errors import DomainError, ErrorType
 from app.domain.languages import resolve_source_language
@@ -24,14 +28,10 @@ __all__ = [
 # Silence between cues that starts a new narration paragraph (spec #28 §7.4).
 SRT_PARAGRAPH_GAP_MS = 2000
 
-_SRT_TIMECODE_RE = re.compile(
-    r"^\s*(?:\d+:)?\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*(?:\d+:)?\d{2}:\d{2}[,.]\d{1,3}.*$",
-    re.MULTILINE,
-)
 _SRT_INDEX_RE = re.compile(r"^\s*\d+\s*$")
-_SRT_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
+_SRT_HTML_TAG_RE = re.compile(r"<(?:/?[a-zA-Z]|\d+:)[^>]*>")
 _ASS_TAG_RE = re.compile(r"\{[^}]*\}")
-_DIVIDER_LINE_RE = re.compile(r"(?m)^\s*([*=-]\s*){3,}\s*$")
+_DIVIDER_LINE_RE = re.compile(r"(?m)^[^\S\n]*(?:[*=-][^\S\n]*){3,}$")
 _CONSECUTIVE_NEWLINES_RE = re.compile(r"\n{3,}")
 _INVISIBLE_CHARS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u200e\u200f]")
 
@@ -65,25 +65,23 @@ def _is_srt_cue_block(block: str) -> bool:
     lines = [line.strip() for line in block.split("\n") if line.strip()]
     if not lines:
         return False
-    if _SRT_TIMECODE_RE.match(lines[0]):
+    if parse_timecode_line(lines[0]) is not None:
         return True
-    return len(lines) >= 2 and bool(
-        _SRT_INDEX_RE.match(lines[0]) and _SRT_TIMECODE_RE.match(lines[1])
-    )
+    # A numbered block whose timecode is broken is still a subtitle, not prose.
+    return len(lines) >= 2 and bool(_SRT_INDEX_RE.match(lines[0])) and is_timecode_like(lines[1])
 
 
 def _is_srt_document(blocks: list[str]) -> bool:
     non_empty = [block.strip() for block in blocks if block.strip()]
     if not non_empty:
         return False
-    first = non_empty[0].lstrip("\ufeff")
-    first_lines = [line.strip() for line in first.split("\n") if line.strip()]
-    if first_lines and first_lines[0].upper().startswith("WEBVTT"):
-        remaining = "\n".join(first_lines[1:])
-        if remaining and _is_srt_cue_block(remaining):
-            return True
-        return len(non_empty) >= 2 and _is_srt_cue_block(non_empty[1])
-    return _is_srt_cue_block(first)
+    if is_vtt_text(non_empty[0]):
+        return any(
+            parse_timecode_line(line) is not None
+            for block in non_empty
+            for line in block.split("\n")
+        )
+    return _is_srt_cue_block(non_empty[0].lstrip("\ufeff"))
 
 
 def is_srt_document(text_or_blocks: str | list[str]) -> bool:
@@ -108,22 +106,14 @@ def strip_srt(text: str, *, paragraph_gap_ms: int = SRT_PARAGRAPH_GAP_MS) -> str
         return text
     paragraphs: list[list[str]] = []
     previous_end_ms: int | None = None
-    for block in blocks:
+    for block in timed_blocks(normalized):
         lines: list[str] = []
-        timing: tuple[int, int] | None = None
-        for raw_line in block.split("\n"):
-            line = _INVISIBLE_CHARS_RE.sub("", raw_line).strip()
-            if not line or line.upper() == "WEBVTT":
-                continue
-            if _SRT_TIMECODE_RE.match(line):
-                timing = parse_timecode_line(line)
-                continue
-            if _SRT_INDEX_RE.match(line):
-                continue
+        for line in block.lines:
             if is_sound_effect_line(line):
                 continue
             cleaned = _SRT_HTML_TAG_RE.sub("", line)
             cleaned = _ASS_TAG_RE.sub("", cleaned)
+            cleaned = html.unescape(cleaned)
             cleaned = INLINE_SOUND_EFFECT_RE.sub("", cleaned)
             cleaned = re.sub(r"^\s*[-–—]\s*", "", cleaned)
             cleaned = re.sub(r"\s+[-–—]\s*", " ", cleaned)
@@ -137,25 +127,24 @@ def strip_srt(text: str, *, paragraph_gap_ms: int = SRT_PARAGRAPH_GAP_MS) -> str
         if merged is not None:
             paragraphs[-1][-1] = merged
         elif paragraphs and not _starts_paragraph(
-            paragraphs[-1][-1], previous_end_ms, timing, paragraph_gap_ms
+            paragraphs[-1][-1], previous_end_ms, block.start_ms, paragraph_gap_ms
         ):
             paragraphs[-1].append(cue)
         else:
             paragraphs.append([cue])
-        if timing is not None:
-            previous_end_ms = timing[1]
+        previous_end_ms = block.end_ms
     return "\n\n".join(" ".join(cues) for cues in paragraphs).strip()
 
 
 def _starts_paragraph(
     previous_cue: str,
     previous_end_ms: int | None,
-    timing: tuple[int, int] | None,
+    start_ms: int,
     paragraph_gap_ms: int,
 ) -> bool:
-    if previous_end_ms is None or timing is None:
+    if previous_end_ms is None:
         return False
-    gap = timing[0] - previous_end_ms
+    gap = start_ms - previous_end_ms
     # Unpunctuated (auto-generated) captions still get breaks at clearly long silences.
     if gap > 2 * paragraph_gap_ms:
         return True

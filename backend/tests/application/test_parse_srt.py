@@ -1,6 +1,14 @@
+import time
+
 import pytest
 
+from app.application.pipeline.parse import (
+    is_srt_document,
+    prepare_narration_text,
+    strip_srt,
+)
 from app.application.pipeline.parse_srt import (
+    find_unreadable_timecode,
     format_srt_timecode,
     parse_srt_cues,
     serialize_srt_cues,
@@ -170,3 +178,66 @@ def test_is_sound_effect_line_separates_cues_from_asides(line: str, is_effect: b
     from app.application.pipeline.parse_srt import is_sound_effect_line
 
     assert is_sound_effect_line(line) is is_effect
+
+
+MALFORMED_SRT = (
+    "1\n00:00:01,000 -> 00:00:02,000\nOne\n\n"
+    "2\n00:00:03;000 —> 00:00:04;000\nTwo\n\ntwo again\n\n"
+    "3\n00:00:05,000 --> 00:00:06,000\nThree\n"
+    "4\n00:00:07,000 --> 00:00:08,000\nFour\n"
+)
+
+
+def test_parse_srt_cues_recovers_common_mistakes() -> None:
+    cues = parse_srt_cues(MALFORMED_SRT)
+    assert [(cue.index, cue.start_ms, cue.text) for cue in cues] == [
+        (1, 1000, "One"),
+        (2, 3000, "Two two again"),
+        (3, 5000, "Three"),
+        (4, 7000, "Four"),
+    ]
+
+
+VTT_WITH_EXTRAS = (
+    "WEBVTT - My show\nKind: captions\n\n"
+    "STYLE\n::cue { color: red }\n\n"
+    "REGION\nid:one\n\n"
+    "intro-1\n00:01.000 --> 00:02.000\nHello <c.red>there</c> &amp; you\n\n"
+    "NOTE do not read this\nsecret\n\n"
+    "intro-2\n00:02.100 --> 00:03.000 align:start\n<00:02.200>1984\n"
+)
+
+
+def test_parse_srt_cues_ignores_vtt_ids_and_comment_blocks() -> None:
+    assert [cue.text for cue in parse_srt_cues(VTT_WITH_EXTRAS)] == ["Hello there & you", "1984"]
+
+
+def test_strip_srt_ignores_vtt_ids_and_comment_blocks() -> None:
+    assert is_srt_document(VTT_WITH_EXTRAS)
+    assert strip_srt(VTT_WITH_EXTRAS) == "Hello there & you 1984"
+
+
+def test_strip_srt_keeps_text_after_a_blank_line() -> None:
+    assert strip_srt(MALFORMED_SRT) == "One Two two again Three Four"
+
+
+def test_find_unreadable_timecode_names_the_line() -> None:
+    text = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:03 --> 00:00\nTwo\n"
+    assert find_unreadable_timecode(text) == (6, "00:00:03 --> 00:00")
+    assert find_unreadable_timecode(MALFORMED_SRT) is None
+    assert find_unreadable_timecode(VTT_WITH_EXTRAS) is None
+
+
+def test_a_schedule_is_not_a_subtitle_file() -> None:
+    assert not is_srt_document("09:00 -> 10:30\nBreakfast\n\n11:00 -> 12:00\nWalk")
+
+
+def test_many_blank_lines_do_not_slow_the_text_cleanup() -> None:
+    started = time.perf_counter()
+    assert prepare_narration_text("a" + "\n" * 50_000 + "* * *\nb") == "a\n\nb"
+    assert time.perf_counter() - started < 2
+
+
+def test_a_superscript_line_above_a_timecode_is_not_read_as_a_number() -> None:
+    cues = parse_srt_cues("²\n00:00:01,000 --> 00:00:02,000\nOne\n")
+    assert [(cue.index, cue.text) for cue in cues] == [(1, "One")]

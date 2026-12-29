@@ -814,7 +814,8 @@ class PipelineOrchestrator:
         speech_wav_paths: list[Path] = []
         for chunk in chunks:
             speech_norm_path = workspace / "audio" / f"{chunk.id}.normalized.{ext}"
-            speech_wav = workspace / "audio" / f"{chunk.id}.wav"
+            # Not ``{chunk.id}.wav``: in a WAV job that is the raw voice file.
+            speech_wav = workspace / "audio" / f"{chunk.id}.speech.wav"
             if not _nonempty(speech_wav):
                 await self._audio.normalize(
                     speech_norm_path,
