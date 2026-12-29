@@ -47,6 +47,7 @@ from app.application.pipeline.narrate_plan import (
 from app.application.pipeline.normalize import normalize_chunk
 from app.application.pipeline.parse import is_srt_document, parse_source
 from app.application.pipeline.parse_srt import parse_srt_cues, serialize_srt_cues
+from app.application.pipeline.prune import prune_chunk_audio
 from app.application.pipeline.retry import with_chunk_retry
 from app.application.pipeline.speech_normalization import normalization_problem
 from app.application.pipeline.subtitle_batch import (
@@ -207,6 +208,7 @@ class PipelineOrchestrator:
         max_stalled_runs: int = 3,
         max_job_runs: int = 500,
         continue_past_failed_chapters: bool = False,
+        prune_chunk_audio: bool = False,
     ) -> None:
         self._translation = translation
         self._tts = tts
@@ -233,6 +235,7 @@ class PipelineOrchestrator:
         self._active_chunk_id: str | None = None
         self._max_stalled_runs = max(1, max_stalled_runs)
         self._max_job_runs = max(1, max_job_runs)
+        self._prune_chunk_audio = prune_chunk_audio
         self._deadline: float | None = None
         self._budget_window: float | None = None
         self._run_baseline = 0
@@ -308,7 +311,20 @@ class PipelineOrchestrator:
             return await self._fail(job, exc.error_type, exc.message)
         except OSError:
             return await self._fail(job, ErrorType.STORAGE_FAILED, "failed to write artifacts")
-        return await self._commit_progress(result, checkpoints)
+        done = await self._commit_progress(result, checkpoints)
+        await self._prune_finished(done, workspace)
+        return done
+
+    async def _prune_finished(self, job: Job, workspace: Path) -> None:
+        if not self._prune_chunk_audio:
+            return
+        factory = self._chapter_manifest_factory
+        await prune_chunk_audio(
+            job,
+            workspace,
+            audio=self._audio,
+            manifest_store=None if factory is None else factory(workspace),
+        )
 
     async def run_chapter(
         self,
@@ -427,6 +443,7 @@ class PipelineOrchestrator:
             item.clear_error()
         if outdated:
             store.save(manifest)
+        await self._prune_finished(job, workspace)
 
     async def _replace_chapter(
         self,

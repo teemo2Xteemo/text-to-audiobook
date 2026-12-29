@@ -120,3 +120,15 @@ def test_compose_worker_wires_max_recovery_attempts() -> None:
     assert body.count("MAX_JOB_RUNS: ${MAX_JOB_RUNS:-500}") == 1
     # The API enqueues the M4B build, so it needs the limit as much as the worker does.
     assert body.count("M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}") == 2
+
+
+def test_cache_retention_is_documented_and_wired() -> None:
+    env = ENV_EXAMPLE.read_text(encoding="utf-8")
+    body = _compose_without_comments(COMPOSE.read_text(encoding="utf-8"))
+    assert _assignment_value(env, "PRUNE_CHUNK_AUDIO") == "true"
+    assert _assignment_value(env, "CACHE_TTL_DAYS") == "14"
+    assert _assignment_value(env, "CACHE_MAX_BYTES") == "10737418240"
+    assert body.count("PRUNE_CHUNK_AUDIO: ${PRUNE_CHUNK_AUDIO:-true}") == 1
+    # Both clean the cache: the worker after a job, the API after a voice preview.
+    assert body.count("CACHE_TTL_DAYS: ${CACHE_TTL_DAYS:-14}") == 2
+    assert body.count("CACHE_MAX_BYTES: ${CACHE_MAX_BYTES:-10737418240}") == 2

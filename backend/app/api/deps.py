@@ -3,6 +3,7 @@ from fastapi import Request
 from app.application.capabilities import CapabilitiesService
 from app.application.jobs import JobService
 from app.config.factory import (
+    build_cache_index,
     build_capabilities_service,
     build_job_service,
     build_language_detector,
@@ -10,7 +11,7 @@ from app.config.factory import (
     build_tts_provider,
 )
 from app.config.settings import Settings
-from app.domain.ports import LanguageDetector, TTSProvider
+from app.domain.ports import CacheStatsReader, LanguageDetector, TTSProvider
 
 
 def get_settings(request: Request) -> Settings:
@@ -32,6 +33,15 @@ def get_capabilities_service(request: Request) -> CapabilitiesService:
         return existing
     created = build_capabilities_service(request.app.state.settings)
     request.app.state.capabilities_service = created
+    return created
+
+
+def get_cache_index(request: Request) -> CacheStatsReader:
+    existing = getattr(request.app.state, "cache_index", None)
+    if existing is not None:
+        return existing
+    created = build_cache_index(request.app.state.settings)
+    request.app.state.cache_index = created
     return created
 
 

@@ -141,6 +141,11 @@ class Settings(BaseSettings):
     job_run_budget_seconds: float | None = Field(default=None, gt=0)
     max_stalled_runs: int = Field(default=3, ge=1)
     max_job_runs: int = Field(default=500, ge=1)
+    # Delete a completed job's audio/chunk-* files once its outputs are verified.
+    prune_chunk_audio: bool = Field(default=True)
+    # Shared cache limits. 0 turns that limit off.
+    cache_ttl_days: int = Field(default=14, ge=0)
+    cache_max_bytes: int = Field(default=10_737_418_240, ge=0)
 
     @field_validator(
         "tts_fallback_engine", "tts_fallback_scope", "chapter_failure_mode", mode="before"

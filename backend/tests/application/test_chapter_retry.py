@@ -420,3 +420,18 @@ def test_a_failed_merge_is_retried_without_reading_the_chapter_again(
     assert world.chapter(1).error_type is None
     files = [(world.workspace / f"chapters/000{n}.mp3").read_bytes() for n in (1, 2)]
     assert (world.workspace / "output.mp3").read_bytes() == b"".join(files)
+
+
+def test_regenerate_leaves_no_chunk_audio_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tts = _CountedTTS(tmp_path)
+    world = _World(tmp_path, monkeypatch, _narrate(), tts=tts, prune_chunk_audio=True)
+    world.start(_narrate(), _story(3))
+    assert not list((world.workspace / "audio").glob("chunk-*"))
+    world.retry(2, force=True)
+    world.work()
+    assert world.chapter(2).generation == 2
+    assert not list((world.workspace / "audio").glob("chunk-*"))
+    files = [(world.workspace / f"chapters/000{n}.mp3").read_bytes() for n in (1, 2, 3)]
+    assert (world.workspace / "output.mp3").read_bytes() == b"".join(files)

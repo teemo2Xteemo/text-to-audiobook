@@ -239,3 +239,18 @@ def test_openrouter_settings_and_validation() -> None:
     assert settings.openrouter_api_key is not None
     assert settings.openrouter_api_key.get_secret_value() == "sk-or-secret_key"
     assert "sk-or-secret_key" not in str(settings.openrouter_api_key)
+
+
+def test_cache_retention_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("PRUNE_CHUNK_AUDIO", "CACHE_TTL_DAYS", "CACHE_MAX_BYTES"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.prune_chunk_audio is True
+    assert settings.cache_ttl_days == 14
+    assert settings.cache_max_bytes == 10_737_418_240
+
+
+@pytest.mark.parametrize("name", ["cache_ttl_days", "cache_max_bytes"])
+def test_cache_limits_reject_negative_values(name: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{name: -1})  # type: ignore[arg-type]
