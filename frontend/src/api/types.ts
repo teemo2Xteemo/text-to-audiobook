@@ -21,6 +21,9 @@ export type Voice = {
   language: string;
   label: string;
   engine?: string;
+  /** "female", "male", or empty when the provider does not say. */
+  gender?: string;
+  description?: string;
 };
 
 export type TtsEngine = {

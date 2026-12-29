@@ -156,10 +156,20 @@ class VoiceResponse(BaseModel):
     language: str
     label: str
     engine: str = ""
+    # "female", "male", or "" when the provider does not say.
+    gender: str = ""
+    description: str = ""
 
     @classmethod
     def from_voice(cls, voice: Voice) -> VoiceResponse:
-        return cls(id=voice.id, language=voice.language, label=voice.label, engine=voice.engine)
+        return cls(
+            id=voice.id,
+            language=voice.language,
+            label=voice.label,
+            engine=voice.engine,
+            gender=voice.gender,
+            description=voice.description,
+        )
 
 
 class TtsEngineResponse(BaseModel):

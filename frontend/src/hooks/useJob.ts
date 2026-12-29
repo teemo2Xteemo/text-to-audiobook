@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { continueWithEdge as continueWithEdgeRequest, createJob, getJob, toApiError } from "../api/client";
 import { ApiError, type CreateJobInput, type JobStatusResponse } from "../api/types";
@@ -27,7 +27,13 @@ export function jobFromView(view: JobView): JobStatusResponse | undefined {
 }
 
 export function useJob(): JobView & {
-  submit: (input: CreateJobInput) => Promise<void>;
+  /** Returns the id of the new job, or null when the server refused it. */
+  submit: (input: CreateJobInput) => Promise<string | null>;
+  open: (jobId: string) => void;
+  /** Leave the job. It goes on at the server. */
+  close: () => void;
+  /** The job on screen, also while its first read is on the way. */
+  activeId: string | null;
   continueWithEdge: (jobId: string) => Promise<void>;
   refresh: (jobId: string) => Promise<void>;
   continuing: boolean;
@@ -39,10 +45,27 @@ export function useJob(): JobView & {
   const [continuing, setContinuing] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
   const [failures, setFailures] = useState(0);
-  // A job whose first read failed has an id but no view yet.
-  const [watchedId, setWatchedId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  // Answers that arrive after the user moved to another job are dropped.
+  const activeRef = useRef<string | null>(null);
+  const creating = useRef(false);
+
+  const activate = useCallback((jobId: string | null) => {
+    activeRef.current = jobId;
+    setActiveId(jobId);
+    setFailures(0);
+    setContinueError(null);
+    if (jobId) {
+      sessionStorage.setItem(LAST_JOB_STORAGE_KEY, jobId);
+    } else {
+      sessionStorage.removeItem(LAST_JOB_STORAGE_KEY);
+    }
+  }, []);
 
   const applyJob = useCallback((job: JobStatusResponse) => {
+    if (job.job_id !== activeRef.current) {
+      return;
+    }
     if (job.status === "completed") {
       setView({ status: "success", job });
       return;
@@ -67,12 +90,15 @@ export function useJob(): JobView & {
     if (view.status !== "loading" || (view.job && isTerminalStatus(view.job.status))) {
       return;
     }
-    const jobId = view.job?.job_id ?? watchedId;
-    if (!jobId) {
+    const jobId = activeId;
+    if (!jobId || (!view.job && failures === 0)) {
       return;
     }
     const timer = window.setTimeout(() => {
       void pollOnce(jobId).catch((error: unknown) => {
+        if (activeRef.current !== jobId) {
+          return;
+        }
         if (isTransientError(error)) {
           setFailures((count) => count + 1);
           return;
@@ -85,7 +111,7 @@ export function useJob(): JobView & {
       });
     }, retryDelayMs(failures));
     return () => window.clearTimeout(timer);
-  }, [view, pollOnce, failures, watchedId]);
+  }, [view, pollOnce, failures, activeId]);
 
   /** Read a job for the first time. If the server is away, polling takes over. */
   const follow = useCallback(
@@ -96,44 +122,76 @@ export function useJob(): JobView & {
         if (!isTransientError(error)) {
           throw error;
         }
-        setWatchedId(jobId);
-        setFailures(1);
+        if (activeRef.current === jobId) {
+          setFailures(1);
+        }
       }
     },
     [pollOnce],
   );
 
-  useEffect(() => {
-    const stored = sessionStorage.getItem(LAST_JOB_STORAGE_KEY);
-    if (!stored) {
+  const open = useCallback(
+    (jobId: string) => {
+      activate(jobId);
+      setView({ status: "loading" });
+      void follow(jobId).catch((error: unknown) => {
+        if (activeRef.current !== jobId) {
+          return;
+        }
+        const apiError = toApiError(error);
+        if (apiError.status === 404) {
+          activate(null);
+          setView({ status: "idle" });
+          return;
+        }
+        setView({ status: "error", error: apiError });
+      });
+    },
+    [activate, follow],
+  );
+
+  const close = useCallback(() => {
+    if (creating.current) {
+      // A request that is on its way still makes a job. Leaving would allow a second one.
       return;
     }
-    setView({ status: "loading" });
-    void follow(stored).catch((error: unknown) => {
-      const apiError = toApiError(error);
-      if (apiError.status === 404) {
-        sessionStorage.removeItem(LAST_JOB_STORAGE_KEY);
-        setView({ status: "idle" });
-        return;
-      }
-      setView({ status: "error", error: apiError });
-    });
-  }, [follow]);
+    activate(null);
+    setView({ status: "idle" });
+  }, [activate]);
+
+  useEffect(() => {
+    const stored = sessionStorage.getItem(LAST_JOB_STORAGE_KEY);
+    if (stored) {
+      open(stored);
+    }
+  }, [open]);
 
   const submit = useCallback(
     async (input: CreateJobInput) => {
-      setFailures(0);
-      setWatchedId(null);
+      if (creating.current) {
+        return null;
+      }
+      creating.current = true;
+      activate(null);
       setView({ status: "loading" });
       try {
         const created = await createJob(input);
-        sessionStorage.setItem(LAST_JOB_STORAGE_KEY, created.job_id);
-        await follow(created.job_id);
+        activate(created.job_id);
+        // The caller can name the job before its first status arrives.
+        void follow(created.job_id).catch((error: unknown) => {
+          if (activeRef.current === created.job_id) {
+            setView({ status: "error", error: toApiError(error) });
+          }
+        });
+        return created.job_id;
       } catch (error) {
         setView({ status: "error", error: toApiError(error) });
+        return null;
+      } finally {
+        creating.current = false;
       }
     },
-    [follow],
+    [activate, follow],
   );
 
   const continueWithEdge = useCallback(
@@ -154,6 +212,9 @@ export function useJob(): JobView & {
           }
         } catch {
           // Keep the original failure when the follow-up read also fails.
+        }
+        if (activeRef.current !== jobId) {
+          return;
         }
         setContinueError(apiError.message);
         setView((current) => {
@@ -187,6 +248,9 @@ export function useJob(): JobView & {
   return {
     ...view,
     submit,
+    open,
+    close,
+    activeId,
     refresh,
     continueWithEdge,
     continuing,

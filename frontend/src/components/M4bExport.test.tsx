@@ -52,14 +52,14 @@ describe("M4bExport", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
     });
-    expect(await screen.findByRole("link", { name: "Download M4B" })).toHaveAttribute("href", url);
+    expect(await screen.findByRole("link", { name: "Save M4B" })).toHaveAttribute("href", url);
   });
 
   it("offers a rebuild when a chapter changed, and keeps the old file", async () => {
     stub([state("stale", { download_url: "/old" })]);
     render(<M4bExport jobId={JOB_ID} revision={0} />);
     expect(await screen.findByRole("button", { name: "Rebuild M4B" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Download old M4B" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Save the old M4B" })).toBeInTheDocument();
   });
 
   it("shows why a build failed", async () => {
@@ -72,7 +72,7 @@ describe("M4bExport", () => {
   it("reads the state again when the chapters change", async () => {
     const fetchMock = stub([state("ready", { download_url: "/f" }), state("stale")]);
     const view = render(<M4bExport jobId={JOB_ID} revision={0} />);
-    await screen.findByRole("link", { name: "Download M4B" });
+    await screen.findByRole("link", { name: "Save M4B" });
     view.rerender(<M4bExport jobId={JOB_ID} revision={1} />);
     expect(await screen.findByRole("button", { name: "Rebuild M4B" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);

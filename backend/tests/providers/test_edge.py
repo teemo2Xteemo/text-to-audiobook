@@ -64,6 +64,29 @@ def _provider(
     return provider, fake
 
 
+@pytest.mark.parametrize(
+    ("extra", "gender", "description"),
+    [
+        (
+            {"Gender": "Female", "VoiceTag": {"VoicePersonalities": ["Friendly", "Positive"]}},
+            "female",
+            "Friendly, Positive",
+        ),
+        ({"Gender": "Male", "VoiceTag": {}}, "male", ""),
+        ({"Gender": "Robot", "VoiceTag": {"VoicePersonalities": "Calm"}}, "", ""),
+        ({"Gender": None, "VoiceTag": None}, "", ""),
+        ({}, "", ""),
+    ],
+)
+def test_voice_carries_what_the_provider_says_about_it(
+    tmp_path: Path, extra: dict[str, Any], gender: str, description: str
+) -> None:
+    client = FakeEdgeClient([{"ShortName": _VI_A, "Locale": "vi-VN", **extra}])
+    provider, _client = _provider(tmp_path, client=client)
+    [voice] = provider.voices_for("vi-VN")
+    assert (voice.gender, voice.description) == (gender, description)
+
+
 def test_voices_for_demo_and_another_language_differ(tmp_path: Path) -> None:
     provider, _client = _provider(tmp_path)
     vi_ids = {voice.id for voice in provider.voices_for("vi-VN")}

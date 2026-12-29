@@ -136,7 +136,14 @@ def test_capabilities_filters_voices_by_language(capabilities_client: TestClient
     body = response.json()
     assert body["languages"] == ["en-US", "ja-JP"]
     assert body["voices"] == [
-        {"id": "fake-ja", "language": "ja-JP", "label": "Japanese", "engine": "fake"}
+        {
+            "id": "fake-ja",
+            "language": "ja-JP",
+            "label": "Japanese",
+            "engine": "fake",
+            "gender": "",
+            "description": "",
+        }
     ]
 
 
