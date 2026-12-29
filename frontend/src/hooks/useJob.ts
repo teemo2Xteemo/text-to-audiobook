@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { continueWithEdge as continueWithEdgeRequest, createJob, getJob, toApiError } from "../api/client";
 import { ApiError, type CreateJobInput, type JobStatusResponse } from "../api/types";
-import { LAST_JOB_STORAGE_KEY, POLL_INTERVAL_MS } from "../lib/constants";
+import { LAST_JOB_STORAGE_KEY } from "../lib/constants";
 import { isTerminalStatus } from "../lib/jobUi";
+import { isTransientError, retryDelayMs } from "../lib/retry";
 
 export type JobView =
   | { status: "idle" }
@@ -15,15 +16,8 @@ function failedJobError(job: JobStatusResponse): ApiError {
   return new ApiError(job.error_type ?? "TRANSLATION_FAILED", job.message ?? "job failed", 200);
 }
 
-function isTransientPollError(error: unknown): boolean {
-  const apiError = toApiError(error);
-  return (
-    apiError.status === 0 ||
-    apiError.status === 408 ||
-    apiError.status === 429 ||
-    apiError.status >= 500
-  );
-}
+/** Failures in a row before the user is told. One lost request is not news. */
+const RECONNECTING_AFTER = 3;
 
 export function jobFromView(view: JobView): JobStatusResponse | undefined {
   if (view.status === "idle") {
@@ -38,12 +32,15 @@ export function useJob(): JobView & {
   refresh: (jobId: string) => Promise<void>;
   continuing: boolean;
   continueError: string | null;
+  /** The server stopped answering. The job goes on there and polling continues. */
+  reconnecting: boolean;
 } {
   const [view, setView] = useState<JobView>({ status: "idle" });
   const [continuing, setContinuing] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
-  const [retryTick, setRetryTick] = useState(0);
-  const failureCountRef = useRef(0);
+  const [failures, setFailures] = useState(0);
+  // A job whose first read failed has an id but no view yet.
+  const [watchedId, setWatchedId] = useState<string | null>(null);
 
   const applyJob = useCallback((job: JobStatusResponse) => {
     if (job.status === "completed") {
@@ -60,86 +57,88 @@ export function useJob(): JobView & {
   const pollOnce = useCallback(
     async (jobId: string) => {
       const job = await getJob(jobId);
-      failureCountRef.current = 0;
+      setFailures(0);
       applyJob(job);
     },
     [applyJob],
   );
 
   useEffect(() => {
-    if (view.status !== "loading" || !view.job || isTerminalStatus(view.job.status)) {
+    if (view.status !== "loading" || (view.job && isTerminalStatus(view.job.status))) {
       return;
     }
-    const jobId = view.job.job_id;
+    const jobId = view.job?.job_id ?? watchedId;
+    if (!jobId) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       void pollOnce(jobId).catch((error: unknown) => {
-        const apiError = toApiError(error);
-        if (!isTransientPollError(error)) {
-          setView((current) => ({
-            status: "error",
-            error: apiError,
-            job: current.status === "idle" ? undefined : current.job,
-          }));
+        if (isTransientError(error)) {
+          setFailures((count) => count + 1);
           return;
         }
-        failureCountRef.current += 1;
-        if (failureCountRef.current >= 3) {
-          setView((current) => ({
-            status: "error",
-            error: apiError,
-            job: current.status === "idle" ? undefined : current.job,
-          }));
-          return;
-        }
-        setRetryTick((tick) => tick + 1);
+        setView((current) => ({
+          status: "error",
+          error: toApiError(error),
+          job: current.status === "idle" ? undefined : current.job,
+        }));
       });
-    }, POLL_INTERVAL_MS);
+    }, retryDelayMs(failures));
     return () => window.clearTimeout(timer);
-  }, [view, pollOnce, retryTick]);
+  }, [view, pollOnce, failures, watchedId]);
+
+  /** Read a job for the first time. If the server is away, polling takes over. */
+  const follow = useCallback(
+    async (jobId: string) => {
+      try {
+        await pollOnce(jobId);
+      } catch (error) {
+        if (!isTransientError(error)) {
+          throw error;
+        }
+        setWatchedId(jobId);
+        setFailures(1);
+      }
+    },
+    [pollOnce],
+  );
 
   useEffect(() => {
     const stored = sessionStorage.getItem(LAST_JOB_STORAGE_KEY);
     if (!stored) {
       return;
     }
-    failureCountRef.current = 0;
     setView({ status: "loading" });
-    void getJob(stored)
-      .then((job) => {
-        failureCountRef.current = 0;
-        applyJob(job);
-      })
-      .catch((error: unknown) => {
-        const apiError = toApiError(error);
-        if (apiError.status === 404) {
-          sessionStorage.removeItem(LAST_JOB_STORAGE_KEY);
-          setView({ status: "idle" });
-          return;
-        }
-        setView({ status: "error", error: apiError });
-      });
-  }, [applyJob]);
+    void follow(stored).catch((error: unknown) => {
+      const apiError = toApiError(error);
+      if (apiError.status === 404) {
+        sessionStorage.removeItem(LAST_JOB_STORAGE_KEY);
+        setView({ status: "idle" });
+        return;
+      }
+      setView({ status: "error", error: apiError });
+    });
+  }, [follow]);
 
   const submit = useCallback(
     async (input: CreateJobInput) => {
-      failureCountRef.current = 0;
+      setFailures(0);
+      setWatchedId(null);
       setView({ status: "loading" });
       try {
         const created = await createJob(input);
         sessionStorage.setItem(LAST_JOB_STORAGE_KEY, created.job_id);
-        const job = await getJob(created.job_id);
-        failureCountRef.current = 0;
-        applyJob(job);
+        await follow(created.job_id);
       } catch (error) {
         setView({ status: "error", error: toApiError(error) });
       }
     },
-    [applyJob],
+    [follow],
   );
 
   const continueWithEdge = useCallback(
     async (jobId: string) => {
-      failureCountRef.current = 0;
+      setFailures(0);
       setContinuing(true);
       setContinueError(null);
       try {
@@ -185,5 +184,13 @@ export function useJob(): JobView & {
     [pollOnce],
   );
 
-  return { ...view, submit, refresh, continueWithEdge, continuing, continueError };
+  return {
+    ...view,
+    submit,
+    refresh,
+    continueWithEdge,
+    continuing,
+    continueError,
+    reconnecting: view.status === "loading" && failures >= RECONNECTING_AFTER,
+  };
 }

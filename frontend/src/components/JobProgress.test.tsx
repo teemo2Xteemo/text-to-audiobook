@@ -69,7 +69,7 @@ describe("JobProgress", () => {
         onContinueWithEdge={onContinue}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(warning);
+    expect(screen.getByText(warning)).toHaveAttribute("role", "status");
     await user.click(screen.getByRole("button", { name: "Continue with Edge" }));
     expect(onContinue).toHaveBeenCalledOnce();
   });
@@ -108,5 +108,36 @@ describe("JobProgress", () => {
     expect(screen.getByRole("button", { name: "Continue with Edge" })).toBeInTheDocument();
     expect(screen.getByText("Edge is not available right now")).toBeInTheDocument();
     expect(screen.getByText(/Speech synthesis failed/)).toBeInTheDocument();
+  });
+
+  it("marks the stage that failed", () => {
+    render(
+      <JobProgress
+        job={queuedJob({
+          status: "failed",
+          stage: "failed",
+          error_stage: "generating_audio",
+          error_type: "TTS_FAILED",
+          message: "provider unavailable",
+        })}
+      />,
+    );
+    expect(screen.getByText("Synthesize").closest("li")).toHaveClass("step-error");
+    expect(screen.getByText("Translate").closest("li")).toHaveClass("step-done");
+  });
+
+  it("announces the stage, not every chunk", () => {
+    const { container } = render(
+      <JobProgress
+        job={queuedJob({
+          status: "generating_audio",
+          stage: "generating_audio",
+          chunk_current: 3,
+          chunk_total: 9,
+        })}
+      />,
+    );
+    const live = container.querySelectorAll("[aria-live], [role=status]");
+    expect([...live].map((node) => node.textContent)).toEqual(["Synthesize"]);
   });
 });

@@ -74,6 +74,8 @@ export type JobStatusResponse = {
   chunk_total: number;
   error_type: string | null;
   message: string | null;
+  /** The stage a failed job stopped in. */
+  error_stage?: JobStatus | null;
   source_language: string;
   target_language: string;
   voice: string | null;

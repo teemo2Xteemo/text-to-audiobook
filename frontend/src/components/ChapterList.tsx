@@ -42,7 +42,8 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [matched, setMatched] = useState(total);
-  const [playing, setPlaying] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<{ src: string; title: string } | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(0);
@@ -56,6 +57,16 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
     const handle = window.setTimeout(() => setAppliedQuery(query.trim()), 300);
     return () => window.clearTimeout(handle);
   }, [query]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!playing || !audio) {
+      return;
+    }
+    audio.scrollIntoView?.({ block: "nearest" });
+    // The browser may refuse to start sound. The player is then on screen to press.
+    void audio.play()?.catch(() => undefined);
+  }, [playing]);
 
   useEffect(() => {
     setPage(0);
@@ -217,6 +228,7 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
           </thead>
           <tbody>
             {items.map((item) => {
+              const title = item.title || item.title_source || `Chapter ${item.ordinal}`;
               const href = chapterSrc(item, true);
               const playHref = chapterSrc(item, false);
               const canRetry = ended && item.status !== "generating";
@@ -229,7 +241,7 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
               return (
                 <tr key={item.ordinal}>
                   <td>{String(item.ordinal).padStart(4, "0")}</td>
-                  <td>{item.title || item.title_source || `Chapter ${item.ordinal}`}</td>
+                  <td>{title}</td>
                   <td>{item.duration_ms ? formatClock(item.duration_ms) : "—"}</td>
                   <td>{item.size_bytes ? formatBytes(item.size_bytes) : "—"}</td>
                   <td>
@@ -245,13 +257,19 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
                         <button
                           type="button"
                           className="btn-download"
-                          onClick={() => setPlaying(playHref)}
+                          aria-label={`Play ${title}`}
+                          onClick={() => setPlaying({ src: playHref, title })}
                         >
                           Play
                         </button>
                       ) : null}
                       {href ? (
-                        <a className="btn-download" href={href} download={item.filename}>
+                        <a
+                          className="btn-download"
+                          href={href}
+                          download={item.filename}
+                          aria-label={`Download ${title}`}
+                        >
                           Download
                         </a>
                       ) : null}
@@ -298,7 +316,10 @@ export function ChapterList({ job, onChaptersChanged }: ChapterListProps) {
       ) : null}
 
       {playing ? (
-        <audio controls src={playing} aria-label="Chapter audio" />
+        <div className="chapter-player">
+          <p>{playing.title}</p>
+          <audio ref={audioRef} controls src={playing.src} aria-label="Chapter audio" />
+        </div>
       ) : null}
     </section>
   );

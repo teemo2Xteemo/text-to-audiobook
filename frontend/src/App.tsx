@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AudioPlayer } from "./components/AudioPlayer";
 import { ChapterList } from "./components/ChapterList";
 import { JobForm } from "./components/JobForm";
-import { JobProgress } from "./components/JobProgress";
+import { JobProgress, PROGRESS_HEADING_ID } from "./components/JobProgress";
 import { useCapabilities } from "./hooks/useCapabilities";
 import { jobFromView, useJob } from "./hooks/useJob";
 import { THEME_STORAGE_KEY } from "./lib/constants";
@@ -51,6 +51,29 @@ export default function App() {
       // Ignore restricted localStorage access
     }
   }, [theme]);
+
+  const focusProgress = useRef(false);
+  const currentJobId = currentJob?.job_id;
+  useEffect(() => {
+    if (currentJobId && focusProgress.current) {
+      focusProgress.current = false;
+      document.getElementById(PROGRESS_HEADING_ID)?.focus();
+    }
+  }, [currentJobId]);
+
+  useEffect(() => {
+    // One voice at a time: the book, a chapter and the voice sample each have a player.
+    function pauseOthers(event: Event) {
+      for (const audio of document.querySelectorAll("audio")) {
+        if (audio !== event.target) {
+          audio.pause();
+        }
+      }
+    }
+    // ``play`` does not bubble, so listen on the way down.
+    document.addEventListener("play", pauseOthers, true);
+    return () => document.removeEventListener("play", pauseOthers, true);
+  }, []);
 
   function toggleTheme() {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -162,12 +185,21 @@ export default function App() {
               disabled={busy}
               createErrorType={job.status === "error" && !job.job ? job.error.error_type : null}
               createErrorMessage={job.status === "error" && !job.job ? job.error.message : null}
-              onSubmit={(input) => void job.submit(input)}
+              onSubmit={(input) => {
+                focusProgress.current = true;
+                void job.submit(input);
+              }}
             />
           ) : null}
         </div>
 
         <aside className="studio-sidebar" aria-label="Pipeline monitor and audio output">
+          {job.reconnecting ? (
+            <p role="alert" className="alert-banner alert-warning">
+              The server is not answering. Trying again… The job keeps its progress.
+            </p>
+          ) : null}
+
           {currentJob ? (
             <JobProgress
               job={currentJob}

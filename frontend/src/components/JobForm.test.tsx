@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { JobForm } from "./JobForm";
 import type { Capabilities } from "../api/types";
-import { capabilitiesFixture } from "../test/fixtures";
+import { capabilitiesFixture, jsonResponse } from "../test/fixtures";
 
 describe("JobForm", () => {
   it("puts Auto only on source and lists capability languages", () => {
@@ -122,6 +122,7 @@ describe("JobForm", () => {
     // Translate mode never offers it; narrate does.
     expect(screen.queryByLabelText(/Spell out numbers/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: /Narrate/i }));
+    await user.selectOptions(screen.getByLabelText("Source language"), "en-US");
     await user.click(screen.getByLabelText(/Spell out numbers/i));
     await user.type(screen.getByLabelText("Paste story"), "It was 20 years ago.");
     await user.click(screen.getByRole("button", { name: "Generate" }));
@@ -144,6 +145,7 @@ describe("JobForm", () => {
     // Translate mode never offers or sends a timing choice.
     expect(screen.queryByLabelText("Match subtitle timestamps")).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: /Narrate/i }));
+    await user.selectOptions(screen.getByLabelText("Source language"), "en-US");
     await user.click(screen.getByLabelText("Match subtitle timestamps"));
     await user.click(screen.getByRole("button", { name: "Generate" }));
 
@@ -468,7 +470,7 @@ describe("JobForm", () => {
       narrate_languages: ["en-US", "ja-JP"],
     };
     render(<JobForm capabilities={mockCaps} disabled={false} onSubmit={vi.fn()} />);
-    await user.selectOptions(screen.getByLabelText("Target language"), "ja-JP");
+    await user.selectOptions(screen.getByLabelText("Source language"), "ja-JP");
     const narrateTab = screen.getByRole("tab", { name: /Narrate/i });
     await user.click(narrateTab);
 
@@ -484,6 +486,7 @@ describe("JobForm", () => {
     render(<JobForm capabilities={capabilitiesFixture} disabled={false} onSubmit={onSubmit} />);
     const narrateTab = screen.getByRole("tab", { name: /Narrate/i });
     await user.click(narrateTab);
+    await user.selectOptions(screen.getByLabelText("Source language"), "en-US");
 
     await user.type(screen.getByLabelText("Paste story"), "A short narration.");
     await user.click(screen.getByRole("button", { name: "Generate" }));
@@ -942,5 +945,93 @@ describe("JobForm", () => {
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ mode: "subtitle", document_format: "vtt" }),
     );
+  });
+});
+
+describe("JobForm input handling", () => {
+  const analysis = {
+    language: "ja-JP",
+    confidence: 0.99,
+    needs_confirmation: false,
+    candidates: [],
+    encoding: "utf-8",
+    chapters_count: 1,
+    chapters_preview: [],
+    duration_estimate_seconds: 1,
+    process_time_estimate_seconds: 1,
+    preview_lines: [],
+  };
+
+  function stubAnalyze(reply: () => Response) {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => reply());
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  function renderForm(onSubmit = vi.fn()) {
+    const user = userEvent.setup({ applyAccept: false });
+    render(<JobForm capabilities={capabilitiesFixture} disabled={false} onSubmit={onSubmit} />);
+    return { user, onSubmit };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps Auto when switching to Narrate and reads in the detected language", async () => {
+    stubAnalyze(() => jsonResponse(analysis));
+    const { user, onSubmit } = renderForm();
+    await user.selectOptions(screen.getByLabelText("Source language"), "auto");
+    await user.click(screen.getByRole("tab", { name: /Narrate/ }));
+    expect(screen.getByLabelText("Source language")).toHaveValue("auto");
+
+    fireEvent.change(screen.getByLabelText("Paste story"), {
+      target: { value: "日本語のテキスト" },
+    });
+    await waitFor(() => expect(screen.getByLabelText("Voice")).toHaveValue("fake-ja"));
+    await user.click(screen.getByRole("button", { name: /generate/i }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "narrate", source_language: "auto", voice: "fake-ja" }),
+    );
+  });
+
+  it("analyzes the whole paste so the chapter count is right", async () => {
+    const fetchMock = stubAnalyze(() => jsonResponse(analysis));
+    renderForm();
+    const long = "a".repeat(50_000);
+    fireEvent.change(screen.getByLabelText("Paste story"), {
+      target: { value: long },
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as { text: string };
+    expect(body.text).toHaveLength(50_000);
+  });
+
+  it("says so when the analysis fails and drops the old one", async () => {
+    let fail = false;
+    stubAnalyze(() =>
+      fail
+        ? jsonResponse({ error_type: "INVALID_INPUT", message: "byte 5 is not valid UTF-8" }, 400)
+        : jsonResponse(analysis),
+    );
+    renderForm();
+    const box = screen.getByLabelText("Paste story");
+    fireEvent.change(box, { target: { value: "one" } });
+    await screen.findByText(/1 chapter/);
+    fail = true;
+    fireEvent.change(box, { target: { value: "two" } });
+    expect(await screen.findByText(/byte 5 is not valid UTF-8/)).toBeInTheDocument();
+    expect(screen.queryByText(/1 chapter/)).toBeNull();
+  });
+
+  it("refuses an ASS file outside Translate only", async () => {
+    stubAnalyze(() => jsonResponse(analysis));
+    const { user } = renderForm();
+    const file = new File(["[Script Info]"], "ep.ass", { type: "text/x-ssa" });
+    await user.upload(document.querySelector<HTMLInputElement>("input[type=file]")!, file);
+    expect(await screen.findByText(/ASS subtitles/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /generate/i })).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: "Translate only" }));
+    expect(screen.queryByText(/ASS subtitles/)).toBeNull();
   });
 });
