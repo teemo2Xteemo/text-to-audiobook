@@ -95,11 +95,27 @@ class ChapterRecord:
     updated_at: str = field(default_factory=_now)
     tts_engine: str | None = None
     note: str | None = None
+    # Pipeline stage of the failure in ``error_type``.
+    error_stage: str | None = None
 
     def mark(self, status: ChapterStatus) -> None:
         ensure_chapter_transition(self.status, status)
         self.status = status
         self.updated_at = _now()
+
+    def fail(self, error_type: str, message: str, *, stage: str) -> None:
+        if self.status in {ChapterStatus.PENDING, ChapterStatus.READY}:
+            self.mark(ChapterStatus.GENERATING)
+        if self.status is not ChapterStatus.FAILED:
+            self.mark(ChapterStatus.FAILED)
+        self.error_type = error_type
+        self.message = message
+        self.error_stage = stage
+
+    def clear_error(self) -> None:
+        self.error_type = None
+        self.message = None
+        self.error_stage = None
 
     def invalidate(self) -> None:
         """A chunk in this span must be synthesized again, so the file is stale."""
@@ -107,8 +123,7 @@ class ChapterRecord:
         self.file = None
         self.duration_ms = None
         self.size_bytes = None
-        self.error_type = None
-        self.message = None
+        self.clear_error()
         self.updated_at = _now()
 
     def to_dict(self) -> dict[str, object]:
@@ -134,6 +149,8 @@ class ChapterRecord:
             payload["tts_engine"] = self.tts_engine
         if self.note:
             payload["note"] = self.note
+        if self.error_stage:
+            payload["error_stage"] = self.error_stage
         return payload
 
     @classmethod
@@ -162,6 +179,7 @@ class ChapterRecord:
             updated_at=str(data.get("updated_at") or ""),
             tts_engine=_optional_str(data.get("tts_engine")),
             note=_optional_str(data.get("note")),
+            error_stage=_optional_str(data.get("error_stage")),
         )
 
 

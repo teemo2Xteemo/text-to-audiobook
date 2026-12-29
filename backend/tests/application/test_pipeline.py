@@ -146,6 +146,7 @@ def _orchestrator(
     text_normalizer: object | None = None,
     max_stalled_runs: int | None = None,
     max_job_runs: int | None = None,
+    continue_past_failed_chapters: bool = False,
 ) -> tuple[
     PipelineOrchestrator,
     Path,
@@ -178,6 +179,7 @@ def _orchestrator(
         "sleep": sleep if sleep is not None else _RecordingSleep(),
         "chapter_pause_ms": chapter_pause_ms,
         "text_normalizer": text_normalizer,
+        "continue_past_failed_chapters": continue_past_failed_chapters,
     }
     if max_stalled_runs is not None:
         kwargs["max_stalled_runs"] = max_stalled_runs
