@@ -56,8 +56,6 @@ _VOICES_BACKOFF_SECONDS = 30.0
 class EdgeTTSProvider:
     """Edge TTS adapter registered as ``TTS_PROVIDER=edge``."""
 
-    max_concurrency: int = 2
-
     def __init__(
         self,
         output_dir: Path,
@@ -66,7 +64,9 @@ class EdgeTTSProvider:
         client: EdgeTtsClient | None = None,
         max_chars: int = DEFAULT_EDGE_TTS_MAX_CHARS,
         timeout_seconds: float = DEFAULT_EDGE_TTS_TIMEOUT_SECONDS,
+        max_concurrency: int = 2,
     ) -> None:
+        self.max_concurrency = max_concurrency
         self._output_dir = output_dir
         self._defaults = dict(default_voice_by_language or {})
         self._max_chars = max_chars

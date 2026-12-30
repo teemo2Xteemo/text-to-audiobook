@@ -12,7 +12,7 @@ DOCKER_COMPOSE ?= docker compose
 
 .PHONY: help setup up up-build down restart logs build dev-hybrid dev-hybrid-build \
 	test-backend test-frontend test lint-backend lint-tooling format-backend typecheck-frontend lint check clean \
-	chapters-eval sync-claude-rules
+	chapters-eval sync-claude-rules lock
 
 help: ## Hiển thị hướng dẫn và danh sách các lệnh
 	@echo "Sử dụng: make [lệnh]"
@@ -28,7 +28,7 @@ setup: ## Chuẩn bị môi trường ban đầu (.env, backend venv, frontend n
 	@if [ ! -f .env ]; then cp -n .env.example .env && echo "Da khoi tao .env tu .env.example"; else echo ".env da ton tai"; fi
 	@if [ ! -d $(VENV) ]; then python3 -m venv $(VENV); fi
 	$(VENV)/bin/python -m pip install --upgrade pip
-	$(VENV)/bin/python -m pip install -e "backend[dev]"
+	$(VENV)/bin/python -m pip install -c backend/constraints.txt -e "backend[dev]"
 	cd frontend && $(NPM) ci
 
 up: ## Khởi động toàn bộ stack dịch vụ ngầm (Docker Compose)
@@ -91,6 +91,12 @@ check: lint test ## Kiểm tra toàn diện trước khi commit (lint, test, hoo
 	python3 .cursor/hooks/selftest.py
 	python3 .github/scripts/sync_claude_rules.py --check
 	python3 .github/scripts/scan_repo.py
+
+lock: ## Cập nhật backend/constraints.txt lên bản mới nhất trong pyproject.toml (cần uv)
+	@head -3 backend/constraints.txt > backend/constraints.tmp
+	cd backend && uv pip compile pyproject.toml --all-extras --universal --python-version 3.12 \
+		--no-emit-package torch --no-header --quiet >> constraints.tmp
+	@mv backend/constraints.tmp backend/constraints.txt
 
 sync-claude-rules: ## Sinh .claude/rules từ .cursor/rules (nguồn duy nhất)
 	python3 .github/scripts/sync_claude_rules.py

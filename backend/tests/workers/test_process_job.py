@@ -671,7 +671,7 @@ def test_listen_uses_settings_timeout_and_failure_handler(
 
     class _FakeQueue:
         def __init__(self, name: str, connection: object, default_timeout: int) -> None:
-            captured["queue"] = (name, default_timeout)
+            captured.setdefault("queues", []).append((name, default_timeout))  # type: ignore[attr-defined]
 
     class _FakeWorker:
         def __init__(
@@ -690,12 +690,12 @@ def test_listen_uses_settings_timeout_and_failure_handler(
     settings = Settings(_env_file=None, storage_path=tmp_path, rq_job_timeout_seconds=2400)
     monkeypatch.setattr("app.workers.runner.Redis", _FakeRedis)
     monkeypatch.setattr("app.workers.runner.Queue", _FakeQueue)
-    monkeypatch.setattr("app.workers.runner.Worker", _FakeWorker)
+    monkeypatch.setattr("app.workers.runner.DrainingWorker", _FakeWorker)
 
     from app.workers.runner import _listen
 
     _listen(settings)
-    assert captured["queue"] == ("jobs", 2400)
+    assert captured["queues"] == [("jobs", 2400), ("exports", 2400)]
     assert captured["handlers"] == [handle_worker_exception]
     assert captured["killed"] is handle_work_horse_killed
     assert captured["work"] is True
@@ -856,7 +856,7 @@ def test_listen_spawns_extra_processes_when_worker_concurrency_above_one(
     monkeypatch.setattr("app.workers.runner.Process", _FakeProcess)
     monkeypatch.setattr(
         "app.workers.runner._run_worker",
-        lambda settings: events.append(f"work:{settings.worker_concurrency}"),
+        lambda settings, _on_stop: events.append(f"work:{settings.worker_concurrency}"),
     )
 
     settings = Settings(_env_file=None, storage_path=tmp_path, worker_concurrency=3)
@@ -868,8 +868,8 @@ def test_listen_spawns_extra_processes_when_worker_concurrency_above_one(
         "start",
         "work:3",
         "terminate",
-        "join",
         "terminate",
+        "join",
         "join",
     ]
 

@@ -4,14 +4,15 @@ import asyncio
 import re
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from rq import Queue
+from redis.exceptions import RedisError
+from rq import Queue, Worker
 from rq.job import Callback
 
 from app.domain.errors import DomainError, ErrorType
-from app.domain.jobs import QueueTask
+from app.domain.jobs import QueueStats, QueueTask
 
 RQ_PROCESS_JOB = "app.workers.process_job"
 RQ_PROCESS_CHAPTERS = "app.workers.process_chapters"
@@ -21,6 +22,8 @@ RQ_ON_M4B_FAILURE = "app.workers.rq_failure.handle_m4b_failure"
 RQ_ON_FAILURE = "app.workers.rq_failure.handle_rq_failure"
 RQ_ON_SUCCESS = "app.workers.rq_continue.handle_rq_success"
 RQ_QUEUE_NAME = "jobs"
+# M4B builds. They take minutes and nobody waits for the next chapter behind one.
+RQ_EXPORT_QUEUE_NAME = "exports"
 
 _REGISTRIES = (
     "started_job_registry",
@@ -47,6 +50,25 @@ def _matches_domain(rq_job_id: str, job_id: str) -> bool:
     return rq_job_id == prefix or rq_job_id.startswith(prefix + "-")
 
 
+class QueueMonitor:
+    def __init__(self, queues: Sequence[Queue]) -> None:
+        self._queues = queues
+
+    def read(self) -> dict[str, QueueStats] | None:
+        """Per queue name, or ``None`` when Redis does not answer."""
+        try:
+            return {
+                queue.name: QueueStats(
+                    # ``Worker.all`` skips workers whose heartbeat expired; ``count`` does not.
+                    workers=len(Worker.all(queue=queue)),
+                    waiting=queue.count,
+                )
+                for queue in self._queues
+            }
+        except RedisError:
+            return None
+
+
 class RQJobQueue:
     def __init__(
         self,
@@ -55,7 +77,10 @@ class RQJobQueue:
         job_timeout: int,
         result_ttl: int | None = None,
         m4b_timeout: int | None = None,
+        exports: Queue | None = None,
     ) -> None:
+        """``exports`` takes the M4B builds. Without it they share ``queue``."""
+        self._exports = exports if exports is not None else queue
         self._m4b_timeout = m4b_timeout or job_timeout
         self._queue = queue
         self._job_timeout = job_timeout
@@ -114,7 +139,14 @@ class RQJobQueue:
         )
 
     async def enqueue_m4b(self, job_id: str) -> None:
-        await self._enqueue_task(RQ_BUILD_M4B, job_id, "m4b", self._m4b_timeout, RQ_ON_M4B_FAILURE)
+        await self._enqueue_task(
+            RQ_BUILD_M4B,
+            job_id,
+            "m4b",
+            self._m4b_timeout,
+            RQ_ON_M4B_FAILURE,
+            queue=self._exports,
+        )
 
     async def live_tasks(self) -> frozenset[tuple[QueueTask, str]]:
         try:
@@ -123,16 +155,17 @@ class RQJobQueue:
             raise DomainError(ErrorType.STORAGE_FAILED, "failed to read the job queue") from exc
 
     def _live_tasks_sync(self) -> frozenset[tuple[QueueTask, str]]:
-        rq_ids = [
-            *self._queue.job_ids,
-            *self._queue.deferred_job_registry.get_job_ids(cleanup=False),
-            *self._queue.scheduled_job_registry.get_job_ids(cleanup=False),
-        ]
-        # A worker keeps extending the score of its entry, so an old score is a dead
-        # worker. ``get_job_ids`` would hide that, or fail the job while cleaning up.
-        started = self._queue.started_job_registry
-        running = self._queue.connection.zrangebyscore(started.key, time.time(), "+inf")
-        rq_ids.extend(started.parse_job_id(entry) for entry in running)
+        rq_ids: list[str] = []
+        queues = [self._queue] if self._exports is self._queue else [self._queue, self._exports]
+        for queue in queues:
+            rq_ids += queue.job_ids
+            rq_ids += queue.deferred_job_registry.get_job_ids(cleanup=False)
+            rq_ids += queue.scheduled_job_registry.get_job_ids(cleanup=False)
+            # A worker keeps extending the score of its entry, so an old score is a dead
+            # worker. ``get_job_ids`` would hide that, or fail the job while cleaning up.
+            started = queue.started_job_registry
+            running = queue.connection.zrangebyscore(started.key, time.time(), "+inf")
+            rq_ids.extend(started.parse_job_id(entry) for entry in running)
         matches = (_TASK_ID.match(str(rq_id)) for rq_id in rq_ids)
         return frozenset((QueueTask(m.group(1)), m.group(2)) for m in matches if m is not None)
 
@@ -145,6 +178,7 @@ class RQJobQueue:
         on_failure: str,
         *,
         meta: Mapping[str, object] | None = None,
+        queue: Queue | None = None,
     ) -> None:
         payload: dict[str, object] = {
             "job_id": f"{prefix}-{job_id}-{uuid.uuid4().hex[:8]}",
@@ -156,7 +190,7 @@ class RQJobQueue:
         if self._result_ttl is not None:
             payload["result_ttl"] = self._result_ttl
         try:
-            await asyncio.to_thread(self._queue.enqueue, task, job_id, **payload)
+            await asyncio.to_thread((queue or self._queue).enqueue, task, job_id, **payload)
         except Exception as exc:
             raise DomainError(ErrorType.STORAGE_FAILED, "failed to enqueue job") from exc
 

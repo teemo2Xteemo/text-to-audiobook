@@ -867,3 +867,30 @@ def test_fake_profile_lists_every_language_the_fake_provider_translates() -> Non
 
     [profile] = build_available_translation_profiles(Settings(_env_file=None))
     assert set(profile.supported_languages) == set(FakeTranslationProvider().supported_languages())
+
+
+def test_redis_that_never_answers_does_not_hold_a_request(tmp_path: Path) -> None:
+    """It accepts the connection and then stays silent, like a frozen container."""
+    import socket
+    import time
+
+    from app.config.factory import build_queue_monitor
+
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(16)
+        settings = Settings(
+            _env_file=None,
+            storage_path=tmp_path,
+            redis_url=f"redis://127.0.0.1:{silent.getsockname()[1]}/0",  # type: ignore[arg-type]
+        )
+        started = time.monotonic()
+        assert build_queue_monitor(settings).read() is None
+        assert time.monotonic() - started < 10
+
+
+def test_edge_concurrency_comes_from_settings(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None, storage_path=tmp_path, tts_provider="edge", edge_tts_max_concurrency=5
+    )
+    assert build_tts_provider(settings).max_concurrency == 5

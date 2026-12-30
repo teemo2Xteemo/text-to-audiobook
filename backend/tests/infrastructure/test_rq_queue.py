@@ -347,3 +347,40 @@ def test_enqueue_replaces_the_entry_of_a_worker_that_died() -> None:
     # Left behind, RQ's own cleanup would later report the new run as abandoned.
     assert redis.zcard(started.key) == 0
     assert asyncio.run(queue.live_tasks()) == {(QueueTask.PROCESS, job_id)}
+
+
+def test_exports_wait_in_their_own_queue_and_still_count_as_live() -> None:
+    import fakeredis
+    from rq import Queue
+
+    from app.domain.jobs import QueueStats, QueueTask
+    from app.infrastructure.rq_queue import RQ_EXPORT_QUEUE_NAME, RQ_QUEUE_NAME, QueueMonitor
+
+    redis = fakeredis.FakeRedis()
+    jobs, exports = (Queue(n, connection=redis) for n in (RQ_QUEUE_NAME, RQ_EXPORT_QUEUE_NAME))
+    queue = RQJobQueue(jobs, job_timeout=60, exports=exports)
+    ids = [f"{digit * 8}-1111-4111-8111-111111111111" for digit in "12"]
+    asyncio.run(queue.enqueue(ids[0]))
+    asyncio.run(queue.enqueue_m4b(ids[1]))
+
+    assert (jobs.count, exports.count) == (1, 1)
+    assert asyncio.run(queue.live_tasks()) == {
+        (QueueTask.PROCESS, ids[0]),
+        (QueueTask.M4B, ids[1]),
+    }
+    assert QueueMonitor([jobs, exports]).read() == {
+        "jobs": QueueStats(workers=0, waiting=1),
+        "exports": QueueStats(workers=0, waiting=1),
+    }
+
+
+def test_queue_monitor_without_redis_reads_nothing() -> None:
+    import fakeredis
+    from rq import Queue
+
+    from app.infrastructure.rq_queue import QueueMonitor
+
+    server = fakeredis.FakeServer()
+    server.connected = False
+    queue = Queue("jobs", connection=fakeredis.FakeRedis(server=server))
+    assert QueueMonitor([queue]).read() is None

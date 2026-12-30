@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager, suppress
@@ -969,6 +970,38 @@ class JobService:
             await self.continue_if_requested(job.id)
         else:
             await self._recover(job, count=job.status is not JobStatus.QUEUED)
+
+    async def delete_expired(self, ttl_seconds: float) -> list[str]:
+        """Delete finished and failed jobs that nothing changed for ``ttl_seconds``."""
+        cutoff = time.time() - ttl_seconds
+        deleted: list[str] = []
+        for job_id in await self._filesystem().list_job_ids():
+            if self._last_change(job_id) >= cutoff:
+                continue
+            with self._exclusive_job_lock(job_id) as held:
+                if not held:
+                    continue
+                try:
+                    job = await self._filesystem().get_job(job_id)
+                except DomainError:
+                    continue
+                if job is None or not is_terminal(job.status):
+                    continue
+                if self.waiting_chapters(job_id) or self._m4b_is_building(job_id):
+                    continue
+                await self._jobs.delete(job_id)
+            deleted.append(job_id)
+            logger.info("job_expired", extra={"job_id": job_id, "chunk_id": None})
+        return deleted
+
+    def _last_change(self, job_id: str) -> float:
+        directory = self._job_directory(job_id)
+        newest = 0.0
+        # Chapter retries and exports leave status.json alone.
+        for name in ("status.json", "chapters.json", "exports/m4b.json"):
+            with suppress(OSError):
+                newest = max(newest, (directory / name).stat().st_mtime)
+        return newest
 
     async def recover_killed(self, job_id: str) -> None:
         """Run a job again after the process that ran it was killed.

@@ -40,6 +40,7 @@ class DualWriteJobStore:
                 await self._cache.delete(job.id)
 
     async def get(self, job_id: str) -> Job | None:
+        cache_answers = True
         try:
             cached = await self._cache.get(job_id)
         except Exception:
@@ -49,9 +50,10 @@ class DualWriteJobStore:
                 exc_info=True,
             )
             cached = None
+            cache_answers = False
         job = await self._filesystem.get_job(job_id)
         if job is not None:
-            if cached != job:
+            if cache_answers and cached != job:
                 with suppress(Exception):
                     await self._cache.save(job)
             return job

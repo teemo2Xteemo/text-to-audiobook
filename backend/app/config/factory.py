@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import logging
 from dataclasses import replace
 from pathlib import Path
 
 from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from rq import Queue
 
 from app.application.capabilities import CapabilitiesService
@@ -38,7 +41,13 @@ from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.job_store import DualWriteJobStore
 from app.infrastructure.m4b_state_fs import FilesystemM4bState
 from app.infrastructure.redis_job_store import RedisJobCache
-from app.infrastructure.rq_queue import RQ_QUEUE_NAME, RQJobQueue
+from app.infrastructure.rq_queue import (
+    RQ_EXPORT_QUEUE_NAME,
+    RQ_QUEUE_NAME,
+    QueueMonitor,
+    RQJobQueue,
+)
+from app.infrastructure.shutdown import stopping
 from app.providers.translation.fake import FakeTranslationProvider
 from app.providers.tts.fake import FakeTTSProvider
 
@@ -428,6 +437,7 @@ def build_orchestrator(
         max_job_runs=settings.max_job_runs,
         continue_past_failed_chapters=settings.chapter_failure_mode == "continue",
         prune_chunk_audio=settings.prune_chunk_audio,
+        stop_requested=stopping.requested,
         # Built only for jobs that opted in, so a missing LLM key never fails other jobs.
         text_normalizer=(
             build_text_normalizer(normalizer_settings) if normalizer_settings is not None else None
@@ -560,6 +570,7 @@ def build_tts_provider(settings: Settings) -> TTSProvider:
             ),
             max_chars=settings.edge_tts_max_chars,
             timeout_seconds=settings.edge_tts_timeout_seconds,
+            max_concurrency=settings.edge_tts_max_concurrency,
         )
     if name == "fish":
         from app.providers.tts.fish import FishTTSProvider, parse_fish_voices
@@ -661,6 +672,24 @@ def clean_cache_if_due(settings: Settings) -> None:
         build_cache_retention(settings).run_if_due()
     except Exception:
         logger.exception("cache_cleanup_failed", extra={"job_id": None, "chunk_id": None})
+
+
+def delete_expired_jobs(settings: Settings) -> None:
+    """Off unless ``JOB_TTL_DAYS`` is set. Like the cache cleanup, it never raises."""
+    if settings.job_ttl_days == 0:
+        return
+    try:
+        service = build_job_service(settings)
+        asyncio.run(service.delete_expired(settings.job_ttl_days * _DAY_SECONDS))
+    except Exception:
+        logger.exception("job_cleanup_failed", extra={"job_id": None, "chunk_id": None})
+
+
+def build_queue_monitor(settings: Settings) -> QueueMonitor:
+    client = _redis_client(settings, timeout_seconds=1)
+    return QueueMonitor(
+        [Queue(name, connection=client) for name in (RQ_QUEUE_NAME, RQ_EXPORT_QUEUE_NAME)]
+    )
 
 
 def _cache_root(settings: Settings) -> Path:
@@ -794,11 +823,26 @@ def cache_identity_from_settings(
     )
 
 
+def _redis_client(settings: Settings, *, timeout_seconds: float, **options: bool) -> Redis:
+    """Never waits for ever: a Redis that accepts connections but does not answer would
+    otherwise hold every status poll until the API has no threads left.
+
+    One retry, because a pooled connection is stale after Redis restarts.
+    """
+    return Redis.from_url(
+        str(settings.redis_url),
+        socket_connect_timeout=timeout_seconds,
+        socket_timeout=timeout_seconds,
+        retry=Retry(NoBackoff(), 1),
+        **options,
+    )
+
+
 def _infrastructure(
     settings: Settings,
 ) -> tuple[FilesystemJobStorage, DualWriteJobStore, RQJobQueue]:
-    cache_client = Redis.from_url(str(settings.redis_url), decode_responses=True)
-    queue_client = Redis.from_url(str(settings.redis_url))
+    cache_client = _redis_client(settings, timeout_seconds=1, decode_responses=True)
+    queue_client = _redis_client(settings, timeout_seconds=5)
     filesystem = FilesystemJobStorage(settings.storage_path)
     store = DualWriteJobStore(filesystem, RedisJobCache(cache_client))
     timeout = settings.rq_job_timeout_seconds
@@ -806,6 +850,7 @@ def _infrastructure(
         Queue(RQ_QUEUE_NAME, connection=queue_client, default_timeout=timeout),
         job_timeout=timeout,
         m4b_timeout=settings.m4b_build_timeout_seconds,
+        exports=Queue(RQ_EXPORT_QUEUE_NAME, connection=queue_client, default_timeout=timeout),
     )
     return filesystem, store, queue
 

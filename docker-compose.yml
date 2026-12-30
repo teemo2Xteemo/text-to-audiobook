@@ -1,10 +1,126 @@
 # CPU-only MVP (ADR 0009). Do not add `runtime: nvidia` or GPU reservations.
 # Default providers are fake/fake so compose boots offline. For the AC demo,
 # set TRANSLATION_PROVIDER=nllb and TTS_PROVIDER=edge in `.env` and rebuild.
+# Every setting reaches the API and the workers, so a value in `.env` never works in one
+# container only. backend/tests/test_env_example.py compares this list with Settings.
+x-app-env: &app-env
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  STORAGE_PATH: ${STORAGE_PATH:-/data/storage}
+  OUTPUT_BITRATE_KBPS: ${OUTPUT_BITRATE_KBPS:-128}
+  MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
+  CACHE_TTL_DAYS: ${CACHE_TTL_DAYS:-14}
+  CACHE_MAX_BYTES: ${CACHE_MAX_BYTES:-10737418240}
+  TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-fake}
+  TTS_PROVIDER: ${TTS_PROVIDER:-fake}
+  TTS_DEFAULT_VOICE_BY_LANGUAGE: ${TTS_DEFAULT_VOICE_BY_LANGUAGE:-}
+  NLLB_MODEL_ID: ${NLLB_MODEL_ID:-facebook/nllb-200-distilled-600M}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL:-translategemma:4b}
+  OLLAMA_HTTP_TIMEOUT_SECONDS: ${OLLAMA_HTTP_TIMEOUT_SECONDS:-120}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_TRANSLATION_MODEL: ${GEMINI_TRANSLATION_MODEL:-gemini-3.5-flash}
+  GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
+  GEMINI_HTTP_TIMEOUT_SECONDS: ${GEMINI_HTTP_TIMEOUT_SECONDS:-60}
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  GROQ_TRANSLATION_MODEL: ${GROQ_TRANSLATION_MODEL:-qwen/qwen3.8-27b}
+  GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
+  GROQ_HTTP_TIMEOUT_SECONDS: ${GROQ_HTTP_TIMEOUT_SECONDS:-60}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OPENROUTER_TRANSLATION_MODEL: ${OPENROUTER_TRANSLATION_MODEL:-deepseek/deepseek-v4-flash}
+  OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+  OPENROUTER_HTTP_TIMEOUT_SECONDS: ${OPENROUTER_HTTP_TIMEOUT_SECONDS:-60}
+  LANGUAGE_DETECT_MIN_CONFIDENCE: ${LANGUAGE_DETECT_MIN_CONFIDENCE:-0.5}
+  RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-3}
+  RETRY_BACKOFF_SECONDS: ${RETRY_BACKOFF_SECONDS:-1}
+  RQ_JOB_TIMEOUT_SECONDS: ${RQ_JOB_TIMEOUT_SECONDS:-1800}
+  M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}
+  CHUNK_TRANSLATION_CONCURRENCY: ${CHUNK_TRANSLATION_CONCURRENCY:-2}
+  CHUNK_TTS_CONCURRENCY: ${CHUNK_TTS_CONCURRENCY:-2}
+  CHUNK_MAX_CHARS: ${CHUNK_MAX_CHARS:-1200}
+  EDGE_TTS_MAX_CHARS: ${EDGE_TTS_MAX_CHARS:-500}
+  EDGE_TTS_TIMEOUT_SECONDS: ${EDGE_TTS_TIMEOUT_SECONDS:-90}
+  TEXT_NORMALIZER_PROVIDER: ${TEXT_NORMALIZER_PROVIDER:-none}
+  TTS_ENGINES_ENABLED: ${TTS_ENGINES_ENABLED:-}
+  TTS_FALLBACK_ENGINE: ${TTS_FALLBACK_ENGINE:-edge}
+  TTS_FALLBACK_SCOPE: ${TTS_FALLBACK_SCOPE:-chapter}
+  FISH_AUDIO_API_KEY: ${FISH_AUDIO_API_KEY:-}
+  FISH_AUDIO_MODEL: ${FISH_AUDIO_MODEL:-s2.1-pro-free}
+  FISH_AUDIO_BASE_URL: ${FISH_AUDIO_BASE_URL:-https://api.fish.audio}
+  FISH_AUDIO_VOICES: ${FISH_AUDIO_VOICES:-}
+  FISH_AUDIO_HTTP_TIMEOUT_SECONDS: ${FISH_AUDIO_HTTP_TIMEOUT_SECONDS:-120}
+  FISH_AUDIO_MAX_CONCURRENCY: ${FISH_AUDIO_MAX_CONCURRENCY:-2}
+  RETRY_RATE_LIMIT_MAX_ATTEMPTS: ${RETRY_RATE_LIMIT_MAX_ATTEMPTS:-6}
+  RETRY_RATE_LIMIT_BACKOFF_SECONDS: ${RETRY_RATE_LIMIT_BACKOFF_SECONDS:-5}
+  VIENEU_BASE_URL: ${VIENEU_BASE_URL:-http://vieneu:8000/v1}
+  VIENEU_MODEL: ${VIENEU_MODEL:-vieneu-v3-turbo}
+  VIENEU_HTTP_TIMEOUT_SECONDS: ${VIENEU_HTTP_TIMEOUT_SECONDS:-300}
+  VIENEU_MAX_CONCURRENCY: ${VIENEU_MAX_CONCURRENCY:-1}
+  VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+  MAX_RECOVERY_ATTEMPTS: ${MAX_RECOVERY_ATTEMPTS:-3}
+  RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-60}
+  JOB_RUN_BUDGET_SECONDS: ${JOB_RUN_BUDGET_SECONDS:-}
+  MAX_STALLED_RUNS: ${MAX_STALLED_RUNS:-3}
+  MAX_JOB_RUNS: ${MAX_JOB_RUNS:-500}
+  PRUNE_CHUNK_AUDIO: ${PRUNE_CHUNK_AUDIO:-true}
+  NARRATE_CHAPTER_PAUSE_MS: ${NARRATE_CHAPTER_PAUSE_MS:-1500}
+  CHAPTER_FAILURE_MODE: ${CHAPTER_FAILURE_MODE:-continue}
+  M4B_BITRATE_KBPS: ${M4B_BITRATE_KBPS:-64}
+  LANGUAGE_CONFIRM_THRESHOLD: ${LANGUAGE_CONFIRM_THRESHOLD:-0.70}
+  TTS_PREVIEW_WPM: ${TTS_PREVIEW_WPM:-150}
+  TTS_PREVIEW_RATE_PER_MINUTE: ${TTS_PREVIEW_RATE_PER_MINUTE:-30}
+  TTS_PREVIEW_TIMEOUT_SECONDS: ${TTS_PREVIEW_TIMEOUT_SECONDS:-15}
+  ESTIMATE_CHARS_PER_SECOND: ${ESTIMATE_CHARS_PER_SECOND:-15.0}
+  ESTIMATE_PROCESS_TIME_RATIO: ${ESTIMATE_PROCESS_TIME_RATIO:-0.15}
+  JOB_CREATE_RATE_PER_MINUTE: ${JOB_CREATE_RATE_PER_MINUTE:-30}
+  JOB_TTL_DAYS: ${JOB_TTL_DAYS:-0}
+  EDGE_TTS_MAX_CONCURRENCY: ${EDGE_TTS_MAX_CONCURRENCY:-2}
+
+# Docker keeps container logs for ever by default, and the worker prints lines per chunk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-worker: &worker
+  restart: unless-stopped
+  logging: *logging
+  build:
+    context: ./backend
+    dockerfile: Dockerfile.worker
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    # Image code only. A live source mount lives in docker-compose.dev.yml.
+    - ./storage:/data/storage
+    - huggingface-cache:/data/huggingface
+  depends_on:
+    redis:
+      condition: service_healthy
+  command: ["python", "-m", "app.workers"]
+  # On SIGTERM the worker finishes the chunk it is on, saves, and queues the rest. A chunk
+  # can take EDGE_TTS_TIMEOUT_SECONDS. After this Docker kills it and the chunk is redone.
+  stop_grace_period: 120s
+  healthcheck:
+    test:
+      [
+        "CMD",
+        "python",
+        "-c",
+        "import os, redis; redis.Redis.from_url(os.environ['REDIS_URL']).ping()",
+      ]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+
 services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
     # Keep the job queue across a Redis restart. The worker finds lost jobs again
     # either way (RECONCILE_INTERVAL_SECONDS), only later.
     command: ["redis-server", "--appendonly", "yes"]
@@ -20,6 +136,7 @@ services:
 
   api:
     restart: unless-stopped
+    logging: *logging
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -28,59 +145,9 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      STORAGE_PATH: ${STORAGE_PATH:-/data/storage}
-      OUTPUT_BITRATE_KBPS: ${OUTPUT_BITRATE_KBPS:-128}
-      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
-      CACHE_TTL_DAYS: ${CACHE_TTL_DAYS:-14}
-      CACHE_MAX_BYTES: ${CACHE_MAX_BYTES:-10737418240}
-      TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-fake}
-      TTS_PROVIDER: ${TTS_PROVIDER:-fake}
-      TTS_DEFAULT_VOICE_BY_LANGUAGE: ${TTS_DEFAULT_VOICE_BY_LANGUAGE:-}
-      NLLB_MODEL_ID: ${NLLB_MODEL_ID:-facebook/nllb-200-distilled-600M}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL:-translategemma:4b}
-      OLLAMA_HTTP_TIMEOUT_SECONDS: ${OLLAMA_HTTP_TIMEOUT_SECONDS:-120}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_TRANSLATION_MODEL: ${GEMINI_TRANSLATION_MODEL:-gemini-3.5-flash}
-      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
-      GEMINI_HTTP_TIMEOUT_SECONDS: ${GEMINI_HTTP_TIMEOUT_SECONDS:-60}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_TRANSLATION_MODEL: ${GROQ_TRANSLATION_MODEL:-qwen/qwen3.8-27b}
-      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
-      GROQ_HTTP_TIMEOUT_SECONDS: ${GROQ_HTTP_TIMEOUT_SECONDS:-60}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_TRANSLATION_MODEL: ${OPENROUTER_TRANSLATION_MODEL:-deepseek/deepseek-v4-flash}
-      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
-      OPENROUTER_HTTP_TIMEOUT_SECONDS: ${OPENROUTER_HTTP_TIMEOUT_SECONDS:-60}
-      LANGUAGE_DETECT_MIN_CONFIDENCE: ${LANGUAGE_DETECT_MIN_CONFIDENCE:-0.5}
-      RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-3}
-      RETRY_BACKOFF_SECONDS: ${RETRY_BACKOFF_SECONDS:-1}
-      RQ_JOB_TIMEOUT_SECONDS: ${RQ_JOB_TIMEOUT_SECONDS:-1800}
-      M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}
-      CHUNK_TRANSLATION_CONCURRENCY: ${CHUNK_TRANSLATION_CONCURRENCY:-2}
-      CHUNK_TTS_CONCURRENCY: ${CHUNK_TTS_CONCURRENCY:-2}
-      CHUNK_MAX_CHARS: ${CHUNK_MAX_CHARS:-1200}
-      EDGE_TTS_MAX_CHARS: ${EDGE_TTS_MAX_CHARS:-500}
-      EDGE_TTS_TIMEOUT_SECONDS: ${EDGE_TTS_TIMEOUT_SECONDS:-90}
-      TEXT_NORMALIZER_PROVIDER: ${TEXT_NORMALIZER_PROVIDER:-none}
-      TTS_ENGINES_ENABLED: ${TTS_ENGINES_ENABLED:-}
-      TTS_FALLBACK_ENGINE: ${TTS_FALLBACK_ENGINE:-edge}
-      TTS_FALLBACK_SCOPE: ${TTS_FALLBACK_SCOPE:-chapter}
-      FISH_AUDIO_API_KEY: ${FISH_AUDIO_API_KEY:-}
-      FISH_AUDIO_MODEL: ${FISH_AUDIO_MODEL:-s2.1-pro-free}
-      FISH_AUDIO_BASE_URL: ${FISH_AUDIO_BASE_URL:-https://api.fish.audio}
-      FISH_AUDIO_VOICES: ${FISH_AUDIO_VOICES:-}
-      FISH_AUDIO_HTTP_TIMEOUT_SECONDS: ${FISH_AUDIO_HTTP_TIMEOUT_SECONDS:-120}
-      FISH_AUDIO_MAX_CONCURRENCY: ${FISH_AUDIO_MAX_CONCURRENCY:-2}
-      RETRY_RATE_LIMIT_MAX_ATTEMPTS: ${RETRY_RATE_LIMIT_MAX_ATTEMPTS:-6}
-      RETRY_RATE_LIMIT_BACKOFF_SECONDS: ${RETRY_RATE_LIMIT_BACKOFF_SECONDS:-5}
-      VIENEU_BASE_URL: ${VIENEU_BASE_URL:-http://vieneu:8000/v1}
-      VIENEU_MODEL: ${VIENEU_MODEL:-vieneu-v3-turbo}
-      VIENEU_HTTP_TIMEOUT_SECONDS: ${VIENEU_HTTP_TIMEOUT_SECONDS:-300}
-      VIENEU_MAX_CONCURRENCY: ${VIENEU_MAX_CONCURRENCY:-1}
-      VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
+      <<: *app-env
+      # Port 8000 is only published on localhost, so the proxy that connects is nginx.
+      FORWARDED_ALLOW_IPS: "*"
     volumes:
       # Image code only. A live source mount lives in docker-compose.dev.yml.
       - ./storage:/data/storage
@@ -100,102 +167,26 @@ services:
       retries: 5
       start_period: 10s
 
+  # Recovers unfinished jobs from status.json, then runs the pipeline.
+  # Image ENTRYPOINT chowns STORAGE_PATH then drops to uid 1000 (app).
   worker:
-    restart: unless-stopped
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    <<: *worker
     environment:
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      STORAGE_PATH: ${STORAGE_PATH:-/data/storage}
-      OUTPUT_BITRATE_KBPS: ${OUTPUT_BITRATE_KBPS:-128}
-      TRANSLATION_PROVIDER: ${TRANSLATION_PROVIDER:-fake}
-      TTS_PROVIDER: ${TTS_PROVIDER:-fake}
-      TTS_DEFAULT_VOICE_BY_LANGUAGE: ${TTS_DEFAULT_VOICE_BY_LANGUAGE:-}
-      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
-      NLLB_MODEL_ID: ${NLLB_MODEL_ID:-facebook/nllb-200-distilled-600M}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL:-translategemma:4b}
-      OLLAMA_HTTP_TIMEOUT_SECONDS: ${OLLAMA_HTTP_TIMEOUT_SECONDS:-120}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_TRANSLATION_MODEL: ${GEMINI_TRANSLATION_MODEL:-gemini-3.5-flash}
-      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
-      GEMINI_HTTP_TIMEOUT_SECONDS: ${GEMINI_HTTP_TIMEOUT_SECONDS:-60}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_TRANSLATION_MODEL: ${GROQ_TRANSLATION_MODEL:-qwen/qwen3.8-27b}
-      GROQ_BASE_URL: ${GROQ_BASE_URL:-https://api.groq.com/openai/v1}
-      GROQ_HTTP_TIMEOUT_SECONDS: ${GROQ_HTTP_TIMEOUT_SECONDS:-60}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_TRANSLATION_MODEL: ${OPENROUTER_TRANSLATION_MODEL:-deepseek/deepseek-v4-flash}
-      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
-      OPENROUTER_HTTP_TIMEOUT_SECONDS: ${OPENROUTER_HTTP_TIMEOUT_SECONDS:-60}
-      LANGUAGE_DETECT_MIN_CONFIDENCE: ${LANGUAGE_DETECT_MIN_CONFIDENCE:-0.5}
-      RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-3}
-      RETRY_BACKOFF_SECONDS: ${RETRY_BACKOFF_SECONDS:-1}
-      MAX_RECOVERY_ATTEMPTS: ${MAX_RECOVERY_ATTEMPTS:-3}
-      RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-60}
-      RQ_JOB_TIMEOUT_SECONDS: ${RQ_JOB_TIMEOUT_SECONDS:-1800}
-      M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}
-      JOB_RUN_BUDGET_SECONDS: ${JOB_RUN_BUDGET_SECONDS:-}
-      MAX_STALLED_RUNS: ${MAX_STALLED_RUNS:-3}
-      MAX_JOB_RUNS: ${MAX_JOB_RUNS:-500}
-      PRUNE_CHUNK_AUDIO: ${PRUNE_CHUNK_AUDIO:-true}
-      CACHE_TTL_DAYS: ${CACHE_TTL_DAYS:-14}
-      CACHE_MAX_BYTES: ${CACHE_MAX_BYTES:-10737418240}
-      CHUNK_TRANSLATION_CONCURRENCY: ${CHUNK_TRANSLATION_CONCURRENCY:-2}
-      CHUNK_TTS_CONCURRENCY: ${CHUNK_TTS_CONCURRENCY:-2}
-      CHUNK_MAX_CHARS: ${CHUNK_MAX_CHARS:-1200}
-      EDGE_TTS_MAX_CHARS: ${EDGE_TTS_MAX_CHARS:-500}
-      EDGE_TTS_TIMEOUT_SECONDS: ${EDGE_TTS_TIMEOUT_SECONDS:-90}
-      TEXT_NORMALIZER_PROVIDER: ${TEXT_NORMALIZER_PROVIDER:-none}
-      TTS_ENGINES_ENABLED: ${TTS_ENGINES_ENABLED:-}
-      TTS_FALLBACK_ENGINE: ${TTS_FALLBACK_ENGINE:-edge}
-      TTS_FALLBACK_SCOPE: ${TTS_FALLBACK_SCOPE:-chapter}
-      FISH_AUDIO_API_KEY: ${FISH_AUDIO_API_KEY:-}
-      FISH_AUDIO_MODEL: ${FISH_AUDIO_MODEL:-s2.1-pro-free}
-      FISH_AUDIO_BASE_URL: ${FISH_AUDIO_BASE_URL:-https://api.fish.audio}
-      FISH_AUDIO_VOICES: ${FISH_AUDIO_VOICES:-}
-      FISH_AUDIO_HTTP_TIMEOUT_SECONDS: ${FISH_AUDIO_HTTP_TIMEOUT_SECONDS:-120}
-      FISH_AUDIO_MAX_CONCURRENCY: ${FISH_AUDIO_MAX_CONCURRENCY:-2}
-      RETRY_RATE_LIMIT_MAX_ATTEMPTS: ${RETRY_RATE_LIMIT_MAX_ATTEMPTS:-6}
-      RETRY_RATE_LIMIT_BACKOFF_SECONDS: ${RETRY_RATE_LIMIT_BACKOFF_SECONDS:-5}
-      VIENEU_BASE_URL: ${VIENEU_BASE_URL:-http://vieneu:8000/v1}
-      VIENEU_MODEL: ${VIENEU_MODEL:-vieneu-v3-turbo}
-      VIENEU_HTTP_TIMEOUT_SECONDS: ${VIENEU_HTTP_TIMEOUT_SECONDS:-300}
-      VIENEU_MAX_CONCURRENCY: ${VIENEU_MAX_CONCURRENCY:-1}
-      VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
-      NARRATE_CHAPTER_PAUSE_MS: ${NARRATE_CHAPTER_PAUSE_MS:-1500}
-      CHAPTER_FAILURE_MODE: ${CHAPTER_FAILURE_MODE:-continue}
-      M4B_BITRATE_KBPS: ${M4B_BITRATE_KBPS:-64}
+      <<: *app-env
+      WORKER_QUEUES: jobs
       HF_HOME: /data/huggingface
-    volumes:
-      # Image code only. A live source mount lives in docker-compose.dev.yml.
-      - ./storage:/data/storage
-      - huggingface-cache:/data/huggingface
-    depends_on:
-      redis:
-        condition: service_healthy
-    # Recover non-terminal jobs from status.json, then consume the RQ queue.
-    # Image ENTRYPOINT chowns STORAGE_PATH then drops to uid 1000 (app).
-    command: ["python", "-m", "app.workers"]
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import os, redis; redis.Redis.from_url(os.environ['REDIS_URL']).ping()",
-        ]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-      start_period: 10s
+
+  # M4B builds only. Encoding a long book takes minutes, and jobs must not wait for it.
+  worker-exports:
+    <<: *worker
+    environment:
+      <<: *app-env
+      WORKER_QUEUES: exports
+      WORKER_CONCURRENCY: "1"
 
   frontend:
     restart: unless-stopped
+    logging: *logging
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -228,6 +219,7 @@ services:
       # Upstream binds loopback by default, which the api and worker cannot reach.
       HOST: 0.0.0.0
       VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
+    logging: *logging
     volumes:
       - ${VIENEU_MODEL_DIR:-vieneu-models}:/home/app/.cache/huggingface
     restart: unless-stopped

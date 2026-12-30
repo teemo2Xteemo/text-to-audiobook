@@ -6,7 +6,7 @@ from app.domain.audio import AudioArtifact, ChapterMark, TTSSettings, Voice
 from app.domain.cache import CacheStats
 from app.domain.chapters import ChapterManifest, ChapterRequest
 from app.domain.errors import DomainError, ErrorType
-from app.domain.jobs import Job, OutputFormat, QueueTask
+from app.domain.jobs import Job, OutputFormat, QueueStats, QueueTask
 from app.domain.languages import LanguageDetection
 from app.domain.m4b import M4bState
 
@@ -169,6 +169,12 @@ class ArtifactCache(Protocol):
     def get(self, operation: str, key: str, destination: Path) -> bool: ...
 
     def put(self, operation: str, key: str, source: Path) -> None: ...
+
+
+class QueueStatsReader(Protocol):
+    def read(self) -> Mapping[str, QueueStats] | None:
+        """Live workers and waiting tasks per queue, or ``None`` when the queue is down."""
+        ...
 
 
 class CacheStatsReader(Protocol):

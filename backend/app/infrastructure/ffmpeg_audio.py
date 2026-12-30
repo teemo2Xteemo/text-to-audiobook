@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import uuid
+import wave
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +14,8 @@ from app.domain.audio import AudioArtifact, ChapterMark
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import OutputFormat
 from app.infrastructure.ffmpeg import (
+    NORMALIZE_CHANNELS,
+    NORMALIZE_SAMPLE_RATE_HZ,
     concat_argv,
     ffprobe_duration_argv,
     m4b_argv,
@@ -53,6 +56,42 @@ def _staged(destination: Path) -> Iterator[Path]:
         partial.replace(destination)
     finally:
         partial.unlink(missing_ok=True)
+
+
+_WAV_SAMPLE_BYTES = 2
+_SILENCE_BLOCK_FRAMES = NORMALIZE_SAMPLE_RATE_HZ * 10
+
+
+def _write_silent_wav(path: Path, duration_ms: int) -> None:
+    """Same format as ``normalize`` writes. A timed subtitle job needs one per gap, and
+    starting FFmpeg takes far longer than writing the zeros."""
+    frames = round(max(0, duration_ms) * NORMALIZE_SAMPLE_RATE_HZ / 1000)
+    block = bytes(_SILENCE_BLOCK_FRAMES * NORMALIZE_CHANNELS * _WAV_SAMPLE_BYTES)
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(NORMALIZE_CHANNELS)
+        out.setsampwidth(_WAV_SAMPLE_BYTES)
+        out.setframerate(NORMALIZE_SAMPLE_RATE_HZ)
+        out.setnframes(frames)
+        while frames > 0:
+            count = min(frames, _SILENCE_BLOCK_FRAMES)
+            out.writeframesraw(block[: count * NORMALIZE_CHANNELS * _WAV_SAMPLE_BYTES])
+            frames -= count
+
+
+def _wav_duration_ms(path: Path) -> int | None:
+    """Duration from a PCM WAV header, or None when only ffprobe can tell."""
+    if path.suffix.lower() != ".wav":
+        return None
+    try:
+        with wave.open(str(path), "rb") as source:
+            frames, rate = source.getnframes(), source.getframerate()
+            data_bytes = frames * source.getnchannels() * source.getsampwidth()
+    except (wave.Error, EOFError, OSError):
+        return None
+    # A streamed or cut file has a header that promises more than the file holds.
+    if frames <= 0 or rate <= 0 or data_bytes > path.stat().st_size:
+        return None
+    return round(frames * 1000 / rate)
 
 
 class FFmpegAudioProcessor:
@@ -121,6 +160,9 @@ class FFmpegAudioProcessor:
     async def get_duration_ms(self, path: Path) -> int:
         if not path.is_file():
             raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, f"Audio file not found: {path}")
+        known = await asyncio.to_thread(_wav_duration_ms, path)
+        if known is not None:
+            return known
         argv = ffprobe_duration_argv(path, executable=self._resolved_ffprobe_executable())
         output = await run_ffprobe_argv(argv)
         try:
@@ -141,6 +183,10 @@ class FFmpegAudioProcessor:
         bitrate_kbps: int,
     ) -> AudioArtifact:
         destination.parent.mkdir(parents=True, exist_ok=True)
+        if output_format is OutputFormat.WAV:
+            with _staged(destination) as partial:
+                await asyncio.to_thread(_write_silent_wav, partial, duration_ms)
+            return AudioArtifact(path=destination)
         timeout = scaled_subprocess_timeout_seconds(
             max(duration_ms, 0) / 1000.0,
             ceiling_seconds=self._encode_timeout_ceiling_seconds,

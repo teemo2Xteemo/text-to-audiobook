@@ -57,7 +57,7 @@ make clean         # Remove host-owned caches; prints a Docker command if root o
 
 ## Run
 
-Copy the example env file, then start all four services (frontend, api, worker, redis). CPU only — Compose has no GPU runtime.
+Copy the example env file, then start the services (frontend, api, worker, worker-exports, redis). CPU only — Compose has no GPU runtime.
 
 ```bash
 cp .env.example .env
@@ -86,11 +86,22 @@ Change `MAX_UPLOAD_BYTES` in `.env` and restart the API to raise or lower the li
 
 Default providers are `fake` / `fake` so a clean clone boots **offline**. `VITE_*` values are baked into the frontend image; after changing them, run `docker compose up --build` again.
 
+### Running it on a server
+
+- **Alert on `GET http://127.0.0.1:8000/health/ready`.** It returns 503 when Redis does not answer or `storage/` is not writable, so a new job could not be accepted. It also lists live workers and waiting tasks per queue, and the free disk space. Zero workers is still a 200, so check `queues.jobs.workers` too. `/health` only says that the process runs. Both are on the API port.
+- **Stopping and updating.** `docker compose up` and `stop` let a worker finish its current chunk, up to 2 minutes (`stop_grace_period`). The next worker continues from there, and the stop does not count as a crash or a stalled run. An M4B build cannot pause: one that needs longer is started again. Update `api` and the workers together, because they share the queue names.
+- **Two workers.** `worker` runs the jobs and `worker-exports` builds M4B files, so an export never delays a job. `WORKER_QUEUES` (`jobs,exports` by default) says what a worker serves. A worker started by hand serves both.
+- **Request limits.** One client can create `JOB_CREATE_RATE_PER_MINUTE` jobs (default 30). Nginx passes on the client address. If you put another proxy in front of it, nginx sees only that proxy, so all its users share one limit until you set `real_ip_header` and `set_real_ip_from` in `frontend/nginx.conf`. There is no login: keep the ports on `127.0.0.1` or put authentication in front.
+- **Logs** are rotated at 5 files of 20 MB per container.
+- **Python versions** are pinned in `backend/constraints.txt` for Docker, CI, and `make setup`. After a change in `pyproject.toml`, or to update, run `make lock` (needs [uv](https://docs.astral.sh/uv/)) and commit the file. PyTorch is not pinned there, because the worker image takes it from the CPU index.
+
 ### Disk use and cleanup
 
 When a job completes and its final audio and chapter files check out, the worker deletes that job's `audio/chunk-*` files. The outputs, chapter files, chunk text, manifest, and checkpoints stay. A failed job, or one with an unfinished chapter, keeps its chunk audio for Retry. `PRUNE_CHUNK_AUDIO=false` turns this off. Jobs that completed before this version are not touched.
 
 Translations and voice audio, including voice previews, are also kept in `storage/cache` and shared between jobs. Cleanup removes entries unused for `CACHE_TTL_DAYS` (default 14), then the least recently used ones until the cache is under `CACHE_MAX_BYTES` (default 10 GiB). `0` turns that limit off. It runs when the worker starts, after a job, and after a new voice preview, at most every 15 minutes, so the cache can pass the quota for a while. A removed entry only means that text is translated or voiced again if a later job needs it, which can cost provider calls.
+
+Finished jobs are kept for ever by default. Set `JOB_TTL_DAYS` to delete a completed or failed job, **with its audio**, once nothing about it has changed for that many days. A queued or running job is never deleted, nor is one with a waiting chapter retry or a running M4B build. It runs when the worker starts and after a job.
 
 Redis holds each entry's size and last use. If Redis loses them, the next check rebuilds the list from the files and uses their write time as last use. To clean up now:
 
@@ -178,7 +189,7 @@ To get instant **Hot Module Replacement (HMR)** with sub-second feedback, run th
 3. **Instant HMR & Proxying Benefits:**
    - Edits to React components in `frontend/src/` reflect immediately via Vite HMR without a full page reload (root config or HTML edits trigger a standard reload).
    - Vite proxies `/api` and `/health` directly to `http://127.0.0.1:8000`. Upstream `Host` header is rewritten with `changeOrigin: true`. Audio responses and Range/206 seek requests are streamed natively by Vite's proxy without buffering.
-   - Connecting directly to `127.0.0.1:8000` on the host avoids the Docker Nginx stale-DNS 502 error described in [Troubleshooting](#frontend-api-returns-502-after-recreating-api) (though temporary connection errors will appear while `api` is actively restarting).
+   - Connecting directly to `127.0.0.1:8000` on the host avoids the short Docker Nginx 502 described in [Troubleshooting](#frontend-api-returns-502-after-recreating-api) (though temporary connection errors will appear while `api` is actively restarting).
 
 4. **Teardown backend services when done:**
    ```bash
@@ -346,7 +357,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/tts/preview \
 
 > [!NOTE]
 > **Rate Limiting & Reverse Proxy Configuration:**
-> To protect upstream TTS providers against quota exhaustion, the preview endpoint enforces a sliding-window rate limit (default: 30 requests per minute per client host, configured via `TTS_PREVIEW_RATE_PER_MINUTE`). Rate limiting tracks `request.client.host` to prevent spoofing. When running behind a reverse proxy (e.g. Caddy, Nginx, or Traefik), configure Uvicorn with `--forwarded-allow-ips` or ensure proxy headers middleware is enabled so the client IP is accurately forwarded from `X-Forwarded-For` instead of attributing all traffic to the proxy gateway.
+> To protect upstream TTS providers against quota exhaustion, the preview endpoint enforces a sliding-window rate limit (default: 30 requests per minute per client host, configured via `TTS_PREVIEW_RATE_PER_MINUTE`). Rate limiting tracks `request.client.host` to prevent spoofing. The Compose stack already does this for its own nginx. When you run the API behind another reverse proxy (e.g. Caddy, Nginx, or Traefik), configure Uvicorn with `--forwarded-allow-ips` or ensure proxy headers middleware is enabled so the client IP is accurately forwarded from `X-Forwarded-For` instead of attributing all traffic to the proxy gateway.
 
 ---
 
@@ -448,7 +459,7 @@ curl -sS http://127.0.0.1:8000/api/jobs/${JOB_ID}
 - **One chapter:** `GET /api/jobs/{job_id}/chapters/{ordinal}/audio` — streams that file while the job is still running or has failed. `ordinal` is the unique span index (`0001` on disk), not the printed chapter number. `?download=1` sends `Content-Disposition: attachment`. `409` until that chapter is `ready`.
 - **ZIP:** `GET /api/jobs/{job_id}/chapters.zip` — streams the ready chapter files (`application/zip`, stored, ZIP64) named `0001 - <title>.mp3` in ordinal order. `X-Chapters-Partial: true` and `X-Chapters-Included: 412/800` until every span is included. `409` when none are ready. The archive is not stored on disk.
 - **Retry one chapter:** `POST /api/jobs/{job_id}/chapters/{ordinal}/retry` with `{"force": false, "stages": ["tts"]}`. A `ready` chapter is only read again with `"force": true`; `"stages": ["translate"]` also translates it again. Returns `202`. `409` while the job is running, or when the chapter is `ready` and `force` is false. The old file stays downloadable until the new one is complete, and stays in place if the new attempt fails. The merged audiobook is rebuilt afterwards; when the last failed chapter becomes ready, the job finishes by itself. If only that rebuild fails, the chapter has `merge_failed: true`, and a retry without `force` merges again without reading the chapter.
-- **M4B:** `POST /api/jobs/{job_id}/m4b` builds one AAC file with a chapter mark per span. `409` until every chapter is `ready`. `GET /api/jobs/{job_id}/m4b` returns `status` (`absent`, `building`, `ready`, `stale`, `failed`), `progress`, and `download_url`; `GET /api/jobs/{job_id}/m4b/file` downloads it. `stale` means a chapter was read again after the build. `M4B_BITRATE_KBPS` (default 64) sets the size. A build occupies one worker until it ends (limit `M4B_BUILD_TIMEOUT_SECONDS`), so with `WORKER_CONCURRENCY=1` other jobs wait for it.
+- **M4B:** `POST /api/jobs/{job_id}/m4b` builds one AAC file with a chapter mark per span. `409` until every chapter is `ready`. `GET /api/jobs/{job_id}/m4b` returns `status` (`absent`, `building`, `ready`, `stale`, `failed`), `progress`, and `download_url`; `GET /api/jobs/{job_id}/m4b/file` downloads it. `stale` means a chapter was read again after the build. `M4B_BITRATE_KBPS` (default 64) sets the size. Builds have their own queue and, in Compose, their own worker, so other jobs do not wait for one. `M4B_BUILD_TIMEOUT_SECONDS` limits a build.
 
 A failed chapter does not stop the ones after it (`CHAPTER_FAILURE_MODE=continue`, the default). The job then ends `failed` with `N of M chapters failed`, and the finished chapters stay downloadable. A provider configuration, storage, or unsupported-language error, or three failed chapters in a row, still ends the run at once. `CHAPTER_FAILURE_MODE=abort` stops at the first failure.
 
@@ -478,13 +489,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/jobs/${JOB_ID}/continue-with-edge
 
 ### Frontend `/api` returns 502 after recreating `api`
 
-Nginx in the `frontend` container resolves the Compose hostname `api` at process start and can cache a stale container IP. Recreating `api` (or `worker`) without recreating `frontend` then returns **502** for `/api` and `/health` on port 8080, even when `http://127.0.0.1:8000/health` is fine.
-
-Recreate frontend after those services:
-
-```bash
-docker compose up -d --force-recreate frontend
-```
+Nginx looks the name `api` up again every 10 seconds, so a 502 right after `api` was recreated goes away by itself. If it stays, `api` is not running: check `docker compose ps` and `docker compose logs api`. A frontend image built before this change keeps the old address until you rebuild it with `docker compose up -d --build frontend`.
 
 ### Retrying jobs across an upgrade that changes chunking
 

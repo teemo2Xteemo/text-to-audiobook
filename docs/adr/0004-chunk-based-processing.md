@@ -41,3 +41,12 @@ ZIP downloads stream ready files with ZIP64 and store compression (no second enc
 **M4B is an export of finished chapter files**, not a pipeline stage. Its state (`exports/m4b.json`) holds a signature of the chapters it was built from; a different signature reads as `stale`. It is built only on request because it is a second encode of the whole book. The merged audio has a pause between narrated chapters; the M4B has none.
 
 - Alternatives: a `completed_with_errors` state — rejected, it touches every client and the job FSM for a case `failed` plus chapter counts already describes. Building the M4B inside `GET` — rejected, HTTP must not wait on FFmpeg. A separate queue for exports — deferred until builds are seen to delay jobs.
+
+## Addendum: a separate queue for exports
+
+The delay that the previous addendum was waiting for is now measured: encoding one hour of audio took 32 s of FFmpeg, so a 20-hour book holds the only worker for about ten minutes (extrapolated). M4B builds therefore go to the RQ queue `exports`, and Compose runs `worker-exports` for it. `WORKER_QUEUES` says which queues a worker serves. The default is both, so one process still runs everything outside Compose.
+
+Only a worker that serves `jobs` recovers jobs at boot, reconciles, and cleans storage. Two workers doing it at the same boot would count one crash twice.
+
+- Cost: one more idle container, about as large as an idle worker. The API and the workers have to be updated together. After a rollback, the old reconciler finds waiting builds and queues them on `jobs`.
+- Alternatives: `WORKER_CONCURRENCY=2` — rejected, two exports would still block both processes, and it also doubles model memory for local translation.
