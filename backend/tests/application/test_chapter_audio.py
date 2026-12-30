@@ -412,10 +412,12 @@ def test_zip_cancel_closes_the_source(tmp_path: Path) -> None:
     assert leaked == []
 
 
-def _threads_blocked_in_queue_get() -> list[str]:
+def _threads_blocked_in_queue_get(ignore: set[threading.Thread]) -> list[str]:
     frames = sys._current_frames()
     blocked: list[str] = []
     for thread in threading.enumerate():
+        if thread in ignore:
+            continue
         frame = frames.get(thread.ident)
         if frame is None:
             continue
@@ -467,11 +469,14 @@ def test_zip_cancel_unblocks_a_waiting_reader(tmp_path: Path, monkeypatch) -> No
             release.set()
             await stream.aclose()
 
+    # anyio keeps idle workers from earlier API tests in a process-wide pool, and
+    # they also wait in ``queue.get``. Only threads started from here on count.
+    existing = set(threading.enumerate())
     asyncio.run(_cancel_while_get_waits())
     deadline = time.monotonic() + 1
-    while time.monotonic() < deadline and _threads_blocked_in_queue_get():
+    while time.monotonic() < deadline and _threads_blocked_in_queue_get(existing):
         time.sleep(0.05)
-    assert _threads_blocked_in_queue_get() == []
+    assert _threads_blocked_in_queue_get(existing) == []
 
 
 def test_disk_error_during_assembly_stays_storage_failed(
