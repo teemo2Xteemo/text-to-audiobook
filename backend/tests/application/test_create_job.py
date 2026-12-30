@@ -1504,3 +1504,45 @@ def test_create_rejects_a_subtitle_with_an_unreadable_timecode() -> None:
     assert caught.value.error_type is ErrorType.INVALID_INPUT
     assert "line 6" in caught.value.message
     assert not store.jobs
+
+
+def test_create_reads_and_writes_the_story_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 50 MB story must not stop the API from answering anybody else."""
+    import threading
+
+    from app.application import jobs as jobs_module
+    from app.domain.jobs import JobMode
+
+    main = threading.current_thread()
+    on_loop: list[str] = []
+
+    def _watch(owner: object, name: str) -> None:
+        original = getattr(owner, name)
+
+        def _wrapped(*args: object, **kwargs: object) -> object:
+            if threading.current_thread() is main:
+                on_loop.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, _wrapped)
+
+    for name in ("is_srt_document", "find_unreadable_timecode", "detect_document_format"):
+        _watch(jobs_module, name)
+    _watch(Path, "write_text")
+    filesystem = FilesystemJobStorage(tmp_path)
+    service, _, _, _ = _service(source=filesystem)  # type: ignore[arg-type]
+    text = "1\n00:00:01,000 --> 00:00:02,000\nHello there\n"
+    job = asyncio.run(
+        service.create(
+            CreateJobCommand(
+                source_language="en-US",
+                target_language="ko-KR",
+                text=text,
+                mode=JobMode.SUBTITLE,
+            )
+        )
+    )
+    assert on_loop == []
+    assert asyncio.run(filesystem.read_source(job.id)) == text.strip()

@@ -28,6 +28,14 @@ class JobMode(StrEnum):
     UNKNOWN = "unknown"
 
 
+class QueueTask(StrEnum):
+    """What a queue entry of a job does."""
+
+    PROCESS = "process"
+    CHAPTERS = "chapters"
+    M4B = "m4b"
+
+
 class SrtTiming(StrEnum):
     """How narrate mode voices subtitles: one continuous read, or on the cue timeline."""
 

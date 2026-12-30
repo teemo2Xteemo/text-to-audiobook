@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 import uuid
 from collections.abc import Mapping
+from typing import Any
 
 from rq import Queue
 from rq.job import Callback
 
 from app.domain.errors import DomainError, ErrorType
+from app.domain.jobs import QueueTask
 
 RQ_PROCESS_JOB = "app.workers.process_job"
 RQ_PROCESS_CHAPTERS = "app.workers.process_chapters"
@@ -24,6 +28,12 @@ _REGISTRIES = (
     "finished_job_registry",
     "deferred_job_registry",
     "scheduled_job_registry",
+)
+
+
+# ``process-{job}-r{run}``, ``chapters-{job}-{hex}``, ``m4b-{job}-{hex}``; job ids are UUIDs.
+_TASK_ID = re.compile(
+    r"(process|chapters|m4b)-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:-|$)"
 )
 
 
@@ -79,7 +89,7 @@ class RQJobQueue:
             if keep_running:
                 rq_job_id = f"{rq_job_id}-{uuid.uuid4().hex[:8]}"
             else:
-                existing.delete()
+                self._delete(existing, rq_job_id)
         payload: dict[str, object] = {
             "job_id": rq_job_id,
             "job_timeout": self._job_timeout,
@@ -105,6 +115,26 @@ class RQJobQueue:
 
     async def enqueue_m4b(self, job_id: str) -> None:
         await self._enqueue_task(RQ_BUILD_M4B, job_id, "m4b", self._m4b_timeout, RQ_ON_M4B_FAILURE)
+
+    async def live_tasks(self) -> frozenset[tuple[QueueTask, str]]:
+        try:
+            return await asyncio.to_thread(self._live_tasks_sync)
+        except Exception as exc:
+            raise DomainError(ErrorType.STORAGE_FAILED, "failed to read the job queue") from exc
+
+    def _live_tasks_sync(self) -> frozenset[tuple[QueueTask, str]]:
+        rq_ids = [
+            *self._queue.job_ids,
+            *self._queue.deferred_job_registry.get_job_ids(cleanup=False),
+            *self._queue.scheduled_job_registry.get_job_ids(cleanup=False),
+        ]
+        # A worker keeps extending the score of its entry, so an old score is a dead
+        # worker. ``get_job_ids`` would hide that, or fail the job while cleaning up.
+        started = self._queue.started_job_registry
+        running = self._queue.connection.zrangebyscore(started.key, time.time(), "+inf")
+        rq_ids.extend(started.parse_job_id(entry) for entry in running)
+        matches = (_TASK_ID.match(str(rq_id)) for rq_id in rq_ids)
+        return frozenset((QueueTask(m.group(1)), m.group(2)) for m in matches if m is not None)
 
     async def _enqueue_task(
         self,
@@ -142,6 +172,20 @@ class RQJobQueue:
             existing = self._fetch(rq_id)
             if existing is None or _job_status(existing) == "queued":
                 continue
+            self._delete(existing, rq_id)
+
+    def _delete(self, existing: Any, rq_id: str) -> None:
+        try:
+            existing.delete()
+        except ValueError:
+            # RQ lets the execution of a dead worker expire, then cannot delete the job
+            # that still lists it. The started entry has to go too: RQ would later report
+            # it as abandoned, and that failure would hit the new run.
+            started = self._queue.started_job_registry
+            for entry in self._queue.connection.zrange(started.key, 0, -1):
+                if started.parse_job_id(entry) == rq_id:
+                    self._queue.connection.zrem(started.key, entry)
+            self._queue.connection.delete(existing.execution_registry.key)
             existing.delete()
 
     def _candidate_ids(self, job_id: str, run_count: int) -> list[str]:
@@ -169,7 +213,8 @@ class RQJobQueue:
             if not callable(getter):
                 continue
             try:
-                ids = getter()
+                # Without the cleanup, which runs the failure hooks of abandoned entries.
+                ids = getter(cleanup=False)
             except Exception:
                 continue
             for rq_id in ids:

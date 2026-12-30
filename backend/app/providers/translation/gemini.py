@@ -62,6 +62,8 @@ _BCP47_TO_GEMINI: dict[str, tuple[str, str]] = {
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(sorted(_BCP47_TO_GEMINI))
 
+# Bump when the prompt changes; it is part of the translation cache key.
+TRANSLATE_PROMPT_VERSION = 1
 _MAX_INPUT_CHARS = 10000
 
 

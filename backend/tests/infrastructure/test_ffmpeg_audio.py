@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -44,7 +46,7 @@ def test_normalize_uses_argv_and_writes_destination(
     async def fake_exec(*argv: str, **kwargs: object) -> _FakeProcess:
         del kwargs
         seen.append(argv)
-        destination.write_bytes(b"ok")
+        Path(argv[-1]).write_bytes(b"ok")
         return _FakeProcess(0)
 
     monkeypatch.setattr("app.infrastructure.ffmpeg_audio.asyncio.create_subprocess_exec", fake_exec)
@@ -75,7 +77,7 @@ def test_merge_reuses_concat_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     async def fake_exec(*argv: str, **kwargs: object) -> _FakeProcess:
         del kwargs
         seen.append(argv)
-        destination.write_bytes(b"merged")
+        Path(argv[-1]).write_bytes(b"merged")
         return _FakeProcess(0)
 
     monkeypatch.setattr("app.infrastructure.ffmpeg_audio.asyncio.create_subprocess_exec", fake_exec)
@@ -259,8 +261,8 @@ def test_short_normalize_uses_default_timeout(
     source.write_bytes(b"raw")
     seen: list[float] = []
 
-    async def fake_ffmpeg(argv: object, timeout_seconds: float = 0) -> None:
-        del argv
+    async def fake_ffmpeg(argv: Sequence[str], timeout_seconds: float = 0) -> None:
+        Path(argv[-1]).write_bytes(b"audio")
         seen.append(timeout_seconds)
 
     async def fake_probe(argv: object, timeout_seconds: float = 0) -> str:
@@ -288,8 +290,8 @@ def test_full_encode_timeout_scales_with_duration_and_job_ceiling(
     source.write_bytes(b"wav")
     seen: list[float] = []
 
-    async def fake_ffmpeg(argv: object, timeout_seconds: float = 0) -> None:
-        del argv
+    async def fake_ffmpeg(argv: Sequence[str], timeout_seconds: float = 0) -> None:
+        Path(argv[-1]).write_bytes(b"audio")
         seen.append(timeout_seconds)
 
     async def fake_probe(argv: object, timeout_seconds: float = 0) -> str:
@@ -318,8 +320,8 @@ def test_full_encode_unknown_duration_uses_job_ceiling(
     source.write_bytes(b"wav")
     seen: list[float] = []
 
-    async def fake_ffmpeg(argv: object, timeout_seconds: float = 0) -> None:
-        del argv
+    async def fake_ffmpeg(argv: Sequence[str], timeout_seconds: float = 0) -> None:
+        Path(argv[-1]).write_bytes(b"audio")
         seen.append(timeout_seconds)
 
     async def fake_probe(argv: object, timeout_seconds: float = 0) -> str:
@@ -346,8 +348,8 @@ def test_long_silence_timeout_scales_and_short_silence_stays_bounded(
 ) -> None:
     seen: list[float] = []
 
-    async def fake_ffmpeg(argv: object, timeout_seconds: float = 0) -> None:
-        del argv
+    async def fake_ffmpeg(argv: Sequence[str], timeout_seconds: float = 0) -> None:
+        Path(argv[-1]).write_bytes(b"audio")
         seen.append(timeout_seconds)
 
     monkeypatch.setattr("app.infrastructure.ffmpeg_audio.run_ffmpeg_argv", fake_ffmpeg)
@@ -376,8 +378,8 @@ def test_merge_timeout_scales_with_input_count(
 ) -> None:
     seen: list[float] = []
 
-    async def fake_ffmpeg(argv: object, timeout_seconds: float = 0) -> None:
-        del argv
+    async def fake_ffmpeg(argv: Sequence[str], timeout_seconds: float = 0) -> None:
+        Path(argv[-1]).write_bytes(b"audio")
         seen.append(timeout_seconds)
 
     monkeypatch.setattr("app.infrastructure.ffmpeg_audio.run_ffmpeg_argv", fake_ffmpeg)
@@ -426,3 +428,62 @@ def test_merge_missing_source_raises_domain_error(tmp_path: Path) -> None:
         )
     assert exc.value.error_type is ErrorType.AUDIO_PROCESSING_FAILED
     assert "Audio file not found" in exc.value.message
+
+
+def _write_calls(tmp_path: Path) -> dict[str, Callable[[FFmpegAudioProcessor, Path], Any]]:
+    source = tmp_path / "in.wav"
+    source.write_bytes(b"source")
+    encoding: dict[str, Any] = {"output_format": OutputFormat.MP3, "bitrate_kbps": 128}
+    return {
+        "normalize": lambda audio, out: audio.normalize(source, out, **encoding),
+        "merge": lambda audio, out: audio.merge([source], out, **encoding),
+        "silence": lambda audio, out: audio.generate_silence(500, out, **encoding),
+        "tempo": lambda audio, out: audio.adjust_tempo(source, out, 1.2, **encoding),
+    }
+
+
+@pytest.mark.parametrize("name", ["normalize", "merge", "silence", "tempo"])
+def test_a_stopped_ffmpeg_leaves_no_file_under_the_final_name(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next run reuses any file it finds there, so half a file would be read as audio."""
+    destination = tmp_path / "audio" / "chunk-001.speech.mp3"
+    seen: list[bool] = []
+
+    async def _stopped(argv: Sequence[str], timeout_seconds: float = 0, **_: object) -> None:
+        output = Path(argv[-1])
+        assert output.suffix == destination.suffix  # FFmpeg picks the format by suffix.
+        output.write_bytes(b"half")
+        seen.append(destination.exists())
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("app.infrastructure.ffmpeg_audio.run_ffmpeg_argv", _stopped)
+    call = _write_calls(tmp_path)[name]
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            call(FFmpegAudioProcessor(executable="ffmpeg", ffprobe_executable="x"), destination)
+        )
+    assert seen == [False]
+    assert list(destination.parent.glob("*.mp3")) == []
+
+
+@pytest.mark.parametrize("name", ["normalize", "merge", "silence", "tempo"])
+def test_a_finished_ffmpeg_replaces_the_previous_file(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "audio" / "chunk-001.mp3"
+    destination.parent.mkdir()
+    destination.write_bytes(b"old")
+
+    async def _done(argv: Sequence[str], timeout_seconds: float = 0, **_: object) -> None:
+        assert destination.read_bytes() == b"old"
+        Path(argv[-1]).write_bytes(b"new")
+
+    monkeypatch.setattr("app.infrastructure.ffmpeg_audio.run_ffmpeg_argv", _done)
+    call = _write_calls(tmp_path)[name]
+    artifact = asyncio.run(
+        call(FFmpegAudioProcessor(executable="ffmpeg", ffprobe_executable="x"), destination)
+    )
+    assert artifact.path == destination
+    assert destination.read_bytes() == b"new"
+    assert list(destination.parent.glob("*.mp3")) == [destination]

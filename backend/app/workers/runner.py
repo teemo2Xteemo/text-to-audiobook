@@ -17,11 +17,13 @@ from app.config.factory import (
     settings_for_translation_pin,
     settings_for_tts_pin,
 )
+from app.config.logging import configure_logging
 from app.config.settings import Settings
 from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import JobMode, is_terminal
 from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.rq_queue import RQ_QUEUE_NAME
+from app.workers import reconciler
 from app.workers.rq_failure import handle_work_horse_killed, handle_worker_exception
 
 logger = logging.getLogger(__name__)
@@ -35,9 +37,16 @@ def process_job(job_id: str) -> None:
 
 def boot() -> None:
     settings = Settings()
+    configure_logging(settings.log_level)
     asyncio.run(_recover_async(settings))
     clean_cache_if_due(settings)
-    _listen(settings)
+    watcher = reconciler.start(settings)
+    try:
+        _listen(settings)
+    finally:
+        if watcher is not None:
+            watcher.terminate()
+            watcher.join(timeout=5)
 
 
 async def _process_job_async(job_id: str) -> None:
@@ -126,6 +135,7 @@ async def _recover_async(settings: Settings) -> list[str]:
 
 
 def _run_worker(settings: Settings) -> None:
+    configure_logging(settings.log_level)  # A spawned child does not inherit it.
     connection = Redis.from_url(str(settings.redis_url))
     timeout = settings.rq_job_timeout_seconds
     queues = [Queue(RQ_QUEUE_NAME, connection=connection, default_timeout=timeout)]

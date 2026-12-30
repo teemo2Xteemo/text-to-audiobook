@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import os
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -488,3 +489,49 @@ def test_edge_live_synthesize_opt_in(tmp_path: Path) -> None:
         provider.synthesize("Hello.", "vi-VN", vi_voices[0].id, settings=TTSSettings())
     )
     assert artifact.path.is_file() and artifact.path.stat().st_size > 0
+
+
+class _ThreadRecordingClient(FakeEdgeClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.threads: list[str] = []
+
+    def list_voices(self) -> Sequence[Mapping[str, Any]]:
+        self.threads.append(threading.current_thread().name)
+        return super().list_voices()
+
+
+def test_refresh_voices_fetches_the_list_once_and_off_the_event_loop(tmp_path: Path) -> None:
+    client = _ThreadRecordingClient()
+    provider, _ = _provider(tmp_path, client=client)
+
+    async def _use() -> None:
+        await provider.refresh_voices()
+        await provider.refresh_voices(backoff_seconds=0)
+        assert provider.languages() == {"vi-VN", "ja-JP", "en-US"}
+
+    asyncio.run(_use())
+    assert len(client.threads) == 1
+    assert client.threads[0] != threading.current_thread().name
+
+
+def test_failed_refresh_is_reported_without_a_second_fetch(tmp_path: Path) -> None:
+    client = _ThreadRecordingClient()
+    client.list_fail = TimeoutError()
+    provider, _ = _provider(tmp_path, client=client)
+    asyncio.run(provider.refresh_voices())
+    asyncio.run(provider.refresh_voices())
+    with pytest.raises(DomainError) as exc:
+        provider.all_voices()
+    assert exc.value.error_type is ErrorType.TIMEOUT
+    assert len(client.threads) == 1
+
+
+def test_refresh_without_backoff_sees_a_recovered_service(tmp_path: Path) -> None:
+    client = _ThreadRecordingClient()
+    client.list_fail = TimeoutError()
+    provider, _ = _provider(tmp_path, client=client)
+    asyncio.run(provider.refresh_voices())
+    client.list_fail = None
+    asyncio.run(provider.refresh_voices(backoff_seconds=0))
+    assert len(provider.all_voices()) == 4

@@ -19,12 +19,14 @@ from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
 from app.api.upload_limit import UploadSizeLimitMiddleware
 from app.config import Settings
+from app.config.logging import configure_logging
 from app.domain.errors import DomainError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(title="Story to Audiobook", version="0.1.0")
     application.state.settings = settings or Settings()
+    configure_logging(application.state.settings.log_level)
 
     @application.middleware("http")
     async def add_security_headers(

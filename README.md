@@ -499,7 +499,17 @@ translate, and chaptered text), delete its `storage/jobs/<job_id>/chunks`, `audi
 
 RQ **soft timeout** (`JobTimeoutException` / `RQ_JOB_TIMEOUT_SECONDS`) is the hard backstop behind `JOB_RUN_BUDGET_SECONDS`. A run that recorded a new checkpoint is re-enqueued and stays on its current stage. A run with no new checkpoint is marked `failed` with `error_type=TIMEOUT` (`job exceeded the worker timeout`). The same `TIMEOUT` is used when `MAX_STALLED_RUNS` or `MAX_JOB_RUNS` is hit. Retry with `POST /api/jobs/{job_id}/retry` after a real failure; that resets the run and stall counters. `GET /api/jobs/{job_id}` includes `run_count` (the UI appends it when it is greater than 1).
 
-**Hard kill is a separate path.** When only the task process dies (OOM, `SIGKILL`), RQ runs no failure hook, so the worker's `work_horse_killed_handler` ends the leftover FFmpeg and re-enqueues the job from its checkpoint. Each kill counts toward the crash recovery limit, then the job is `FAILED` with `WORKER_FAILED`. An M4B build that is killed becomes `failed`. When the whole worker dies, `status.json` stays non-terminal until the next worker boot re-enqueues it (M11), in submission order.
+**Hard kill is a separate path.** When only the task process dies (OOM, `SIGKILL`), RQ runs no failure hook, so the worker's `work_horse_killed_handler` ends the leftover FFmpeg and re-enqueues the job from its checkpoint. Each kill counts toward the crash recovery limit, then the job is `FAILED` with `WORKER_FAILED`. An M4B build that is killed becomes `failed`. When the whole worker dies, the next worker boot re-enqueues its jobs (M11), in submission order.
+
+**Lost queue entries are found while the worker runs.** Every `RECONCILE_INTERVAL_SECONDS` (60 by default, 0 turns it off) one worker compares `status.json` with the Redis queue. A job, chapter retry, or M4B build that nobody runs in two checks in a row is queued again and logged as `job_work_lost`. So a wiped Redis costs about two minutes instead of a manual restart. A second worker that died takes about 90 seconds longer, because RQ first has to miss its heartbeat.
+
+### Read the logs
+
+The API and the worker print one JSON line per event on stderr, with `event`, `level`, `job_id`, and `stage` fields. Set `LOG_LEVEL` to change how much. To follow one job:
+
+```bash
+docker compose logs --no-log-prefix -f api worker | grep '"job_id": "<job_id>"'
+```
 
 ### `STORAGE_PATH` must be a real directory
 

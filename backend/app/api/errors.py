@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
-from app.domain.errors import DomainError, ErrorType
+from app.domain.errors import ConflictError, DomainError, ErrorType, NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +43,17 @@ def envelope(error_type: ErrorType, message: str) -> dict[str, str]:
     return {"error_type": error_type.value, "message": message}
 
 
-def domain_http_status(error_type: ErrorType) -> int:
-    return _STATUS_BY_ERROR.get(error_type, 500)
+def domain_http_status(exc: DomainError) -> int:
+    if isinstance(exc, NotFoundError):
+        return 404
+    if isinstance(exc, ConflictError):
+        return 409
+    return _STATUS_BY_ERROR.get(exc.error_type, 500)
 
 
 async def domain_error_handler(_request: Request, exc: DomainError) -> JSONResponse:
     response = JSONResponse(
-        status_code=domain_http_status(exc.error_type),
+        status_code=domain_http_status(exc),
         content=envelope(exc.error_type, exc.message),
     )
     return apply_security_headers(response)

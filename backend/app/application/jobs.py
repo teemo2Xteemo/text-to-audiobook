@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 try:
     import fcntl
@@ -40,12 +42,13 @@ from app.domain.chapters import (
     chapter_disk_name,
     display_filename,
 )
-from app.domain.errors import DomainError, ErrorType
+from app.domain.errors import ConflictError, DomainError, ErrorType, NotFoundError
 from app.domain.jobs import (
     Job,
     JobMode,
     JobStatus,
     OutputFormat,
+    QueueTask,
     SrtTiming,
     assert_legal_transition,
     is_terminal,
@@ -155,13 +158,8 @@ class JobService:
         subtitle = command.mode is JobMode.SUBTITLE
         if not subtitle:
             ensure_valid_speed(command.speed)
-        text = command.text.strip()
-        if not text:
-            raise DomainError(ErrorType.INVALID_INPUT, "text is required")
-        if not subtitle:
-            _reject_ass_outside_subtitle_mode(text, command.source_filename)
-        if is_srt_document(text):
-            _reject_unreadable_timecode(text)
+        # A long story takes seconds to scan, and the API serves everybody on this loop.
+        text, detected_format = await asyncio.to_thread(_read_story, command)
         if subtitle:
             output_format = OutputFormat.MP3
             voice = None
@@ -326,9 +324,8 @@ class JobService:
         document_format: DocumentFormat | None = None
         source_name = sanitize_source_name(command.source_filename)
         if subtitle:
-            detected = detect_document_format(text)
-            if detected in SUBTITLE_FORMATS:
-                document_format = detected
+            if detected_format in SUBTITLE_FORMATS:
+                document_format = detected_format
             else:
                 document_format = _parse_document_format(command.document_format)
 
@@ -424,29 +421,14 @@ class JobService:
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         if job.status is not JobStatus.FAILED:
-            raise DomainError(ErrorType.INVALID_INPUT, "job cannot be retried")
+            raise ConflictError("job cannot be retried")
         self._reject_while_chapters_run(job_id)
         assert_legal_transition(job.status, JobStatus.QUEUED)
-        job = replace(
-            job,
-            status=JobStatus.QUEUED,
-            error_type=None,
-            message=None,
-            error_stage=None,
-            chunk_current=0,
-            chunk_total=0,
-            recovery_attempts=0,
-            run_count=0,
-            stalled_runs=0,
-            continue_requested=False,
-            progress_marker=0,
-            run_baseline_marker=0,
-            handled_rq_id=None,
-        )
+        failed, job = job, _fresh_run(job)
         await self._jobs.save(job)
-        await self._queue.enqueue(job.id, run_count=0)
+        await self._enqueue_or_restore(job, failed)
         logger.info(
             "job_retried",
             extra={
@@ -469,16 +451,16 @@ class JobService:
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         manifest = self.load_chapter_manifest(job_id)
         record = None if manifest is None else manifest.by_ordinal(ordinal)
         requests = self._chapter_requests(job_id)
         if record is None or requests is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "chapter not found")
+            raise NotFoundError("chapter not found")
         if not is_terminal(job.status):
-            raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
+            raise ConflictError("job is still running")
         if record.status is ChapterStatus.READY and not force and not record.merge_failed:
-            raise DomainError(ErrorType.INVALID_INPUT, "chapter is already ready")
+            raise ConflictError("chapter is already ready")
         # A second click keeps the request that may already be running.
         if ordinal not in {item.ordinal for item in requests.list()}:
             requests.save(
@@ -533,12 +515,15 @@ class JobService:
     async def _resume_exports(self, job_id: str) -> bool:
         """Work on a finished job that a stopped worker or a lost queue left behind."""
         resumed = await self.resume_chapters(job_id)
-        if self._m4b_state_factory is None:
-            return resumed
-        if self._m4b_store(job_id).load().status is not M4bStatus.BUILDING:
+        if not self._m4b_is_building(job_id):
             return resumed
         await self._queue.enqueue_m4b(job_id)
         return True
+
+    def _m4b_is_building(self, job_id: str) -> bool:
+        if self._m4b_state_factory is None:
+            return False
+        return self._m4b_store(job_id).load().status is M4bStatus.BUILDING
 
     def waiting_chapters(self, job_id: str) -> set[int]:
         requests = self._chapter_requests(job_id)
@@ -569,10 +554,10 @@ class JobService:
             return view
         manifest = self.load_chapter_manifest(job_id)
         if manifest is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job has no chapters")
+            raise ConflictError("job has no chapters")
         total, ready, _ = manifest.counts()
         if ready < total:
-            raise DomainError(ErrorType.INVALID_INPUT, "not every chapter is ready")
+            raise ConflictError("not every chapter is ready")
         store = self._m4b_store(job_id)
         building = M4bState(M4bStatus.BUILDING)
         store.save(building)
@@ -586,7 +571,7 @@ class JobService:
     async def m4b_view(self, job_id: str) -> M4bState:
         """The stored state, with a finished file checked against the chapters."""
         if await self._filesystem().get_job(job_id) is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         state = self._m4b_store(job_id).load()
         if state.status is not M4bStatus.READY:
             return state
@@ -621,7 +606,7 @@ class JobService:
     def _reject_while_chapters_run(self, job_id: str) -> None:
         # A job run that finds the lock taken gives up, and the job would stay queued.
         if self.waiting_chapters(job_id) or self._is_job_locked(job_id):
-            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
+            raise ConflictError("a chapter is still being generated")
 
     def edge_fallback_offered(self) -> bool:
         """True when the explicit per-chapter Edge button is enabled. Never automatic."""
@@ -651,14 +636,14 @@ class JobService:
         """
         job = await self._filesystem().get_job(job_id)
         if job is None:
-            raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+            raise NotFoundError("job not found")
         if _edge_continue_already_queued(job):
             return job
         if not self.edge_fallback_offered():
-            raise DomainError(ErrorType.INVALID_INPUT, "edge fallback is not enabled")
+            raise ConflictError("edge fallback is not enabled")
         self._reject_unless_edge_continue(job)
         if self.waiting_chapters(job_id):
-            raise DomainError(ErrorType.INVALID_INPUT, "a chapter is still being generated")
+            raise ConflictError("a chapter is still being generated")
         voice = await self._edge_voice_for(job)
         previous = ""
         with self._exclusive_job_lock(job_id) as held:
@@ -666,10 +651,10 @@ class JobService:
                 fresh = await self._filesystem().get_job(job_id)
                 if fresh is not None and _edge_continue_already_queued(fresh):
                     return fresh
-                raise DomainError(ErrorType.INVALID_INPUT, "job is still running")
+                raise ConflictError("job is still running")
             current = await self._filesystem().get_job(job_id)
             if current is None:
-                raise DomainError(ErrorType.INVALID_INPUT, "job not found")
+                raise NotFoundError("job not found")
             if _edge_continue_already_queued(current):
                 return current
             self._reject_unless_edge_continue(current)
@@ -679,28 +664,22 @@ class JobService:
             # "edge" on chapters while the job is still pinned to Fish.
             warning = self._retarget_for_edge(current, previous)
             assert_legal_transition(current.status, JobStatus.QUEUED)
-            queued = replace(
+            queued = _fresh_run(
                 current,
-                status=JobStatus.QUEUED,
-                error_type=None,
-                message=None,
-                error_stage=None,
-                chunk_current=0,
-                chunk_total=0,
-                recovery_attempts=0,
-                run_count=0,
-                stalled_runs=0,
-                continue_requested=False,
-                progress_marker=0,
-                run_baseline_marker=0,
-                handled_rq_id=None,
                 tts_engine=EDGE_ENGINE,
                 voice=voice,
                 edge_fallback_note=warning,
             )
             await self._jobs.save(queued)
             self._stamp_edge_chapters(queued)
-        await self._queue.enqueue(queued.id, run_count=0, keep_running=False)
+        # The audio is already retargeted, so only the failure comes back, not the old engine.
+        failed = replace(
+            current,
+            tts_engine=queued.tts_engine,
+            voice=queued.voice,
+            edge_fallback_note=queued.edge_fallback_note,
+        )
+        await self._enqueue_or_restore(queued, failed)
         logger.info(
             "job_continue_with_edge",
             extra={
@@ -716,13 +695,10 @@ class JobService:
         if _edge_continue_eligible(job, default_engine=self._default_tts_engine):
             return
         if _effective_engine(job, self._default_tts_engine) == EDGE_ENGINE:
-            raise DomainError(ErrorType.INVALID_INPUT, "job already uses Edge")
+            raise ConflictError("job already uses Edge")
         if job.status is JobStatus.FAILED and not is_tts_engine_failure(job):
-            raise DomainError(
-                ErrorType.INVALID_INPUT,
-                "job did not fail because of the voice engine",
-            )
-        raise DomainError(ErrorType.INVALID_INPUT, "job cannot continue with Edge")
+            raise ConflictError("job did not fail because of the voice engine")
+        raise ConflictError("job cannot continue with Edge")
 
     async def _edge_voice_for(self, job: Job) -> str:
         edge = self._tts_engines.get(EDGE_ENGINE)
@@ -800,6 +776,7 @@ class JobService:
         blocked = self._continuation_blocked(job)
         if blocked is not None:
             return await self.mark_failed(job.id, ErrorType.TIMEOUT, blocked)
+        yielded = job
         job = replace(
             job,
             run_count=job.run_count + 1,
@@ -807,7 +784,7 @@ class JobService:
             run_baseline_marker=job.progress_marker,
         )
         await self._jobs.save(job)
-        await self._queue.enqueue(job.id, run_count=job.run_count, keep_running=True)
+        await self._enqueue_or_restore(job, yielded, keep_running=True)
         logger.info(
             "job_continued",
             extra={
@@ -859,6 +836,7 @@ class JobService:
                 job = replace(job, handled_rq_id=rq_job_id)
                 await self._jobs.save(job)
             return await self.mark_failed(job.id, ErrorType.TIMEOUT, blocked)
+        stopped = job
         job = replace(
             job,
             progress_marker=live_marker,
@@ -870,7 +848,7 @@ class JobService:
             handled_rq_id=rq_job_id,
         )
         await self._jobs.save(job)
-        await self._queue.enqueue(job.id, run_count=job.run_count, keep_running=True)
+        await self._enqueue_or_restore(job, stopped, keep_running=True)
         logger.info(
             "job_continued",
             extra={
@@ -936,6 +914,62 @@ class JobService:
                 recovered.append(job.id)
         return recovered
 
+    async def reconcile(self, suspects: Set[str]) -> frozenset[str]:
+        """Queue again the work that Redis or a dead worker lost, while the others keep running.
+
+        Returns the jobs that look lost now, for the next call. Only a job that also
+        looked lost last time is queued: a job is saved a moment before it is queued,
+        and a worker takes it off the queue a moment before it locks it.
+        """
+        live = await self._queue.live_tasks()
+        filesystem = self._filesystem()
+        lost: set[str] = set()
+        for job_id in await filesystem.list_job_ids():
+            try:
+                job = await filesystem.get_job(job_id)
+                tasks = set() if job is None else self._lost_tasks(job, live)
+                if job is None or not tasks:
+                    continue
+                if job_id not in suspects:
+                    lost.add(job_id)
+                    continue
+                logger.warning(
+                    "job_work_lost",
+                    extra={"job_id": job_id, "chunk_id": None, "stage": job.status.value},
+                )
+                await self._requeue_lost(job, tasks)
+            except Exception:
+                logger.exception("job_reconcile_failed", extra={"job_id": job_id, "chunk_id": None})
+        return frozenset(lost)
+
+    def _lost_tasks(self, job: Job, live: Set[tuple[QueueTask, str]]) -> set[QueueTask]:
+        """Work that is stored on disk but that no queue entry or lock holder does."""
+        wanted: set[QueueTask] = set()
+        if not is_terminal(job.status):
+            wanted.add(QueueTask.PROCESS)
+        else:
+            if self.waiting_chapters(job.id):
+                wanted.add(QueueTask.CHAPTERS)
+            if self._m4b_is_building(job.id):
+                wanted.add(QueueTask.M4B)
+        lost = {task for task in wanted if (task, job.id) not in live}
+        # The M4B build has its own lock and checks it itself.
+        if lost - {QueueTask.M4B} and self._is_job_locked(job.id):
+            lost &= {QueueTask.M4B}
+        return lost
+
+    async def _requeue_lost(self, job: Job, tasks: Set[QueueTask]) -> None:
+        if QueueTask.CHAPTERS in tasks:
+            await self.enqueue_chapters(job.id)
+        if QueueTask.M4B in tasks:
+            await self._queue.enqueue_m4b(job.id)
+        if QueueTask.PROCESS not in tasks:
+            return
+        if job.continue_requested:
+            await self.continue_if_requested(job.id)
+        else:
+            await self._recover(job, count=job.status is not JobStatus.QUEUED)
+
     async def recover_killed(self, job_id: str) -> None:
         """Run a job again after the process that ran it was killed.
 
@@ -962,9 +996,7 @@ class JobService:
             handled_rq_id=None,
         )
         await self._jobs.save(updated)
-        await self._queue.enqueue(
-            updated.id, run_count=updated.run_count, keep_running=keep_running
-        )
+        await self._enqueue_or_restore(updated, job, keep_running=keep_running)
         logger.info(
             "job_recovered",
             extra={
@@ -975,6 +1007,26 @@ class JobService:
             },
         )
         return True
+
+    async def _enqueue_or_restore(
+        self, job: Job, previous: Job, *, keep_running: bool = False
+    ) -> None:
+        """Queue the saved ``job``. If that fails, bring back ``previous`` and raise.
+
+        Otherwise the job would wait for a run that nobody will start.
+        """
+        try:
+            await self._queue.enqueue(job.id, run_count=job.run_count, keep_running=keep_running)
+        except Exception:
+            # The task may have arrived although the answer did not. A worker that
+            # already changed the job owns it now.
+            if await self._filesystem().get_job(job.id) == job:
+                await self._jobs.save(previous)
+            logger.warning(
+                "job_enqueue_rolled_back",
+                extra={"job_id": job.id, "chunk_id": None, "status": previous.status.value},
+            )
+            raise
 
     def output_audio_path(self, job: Job) -> Path:
         return self._job_directory(job.id) / f"output.{job.output_format.value}"
@@ -1068,6 +1120,40 @@ class _JobStoreDiskAdapter:
 
     async def list_job_ids(self) -> list[str]:
         return list(await self._jobs.list_ids())
+
+
+def _read_story(command: CreateJobCommand) -> tuple[str, DocumentFormat | None]:
+    """Validate the text. The format is only looked up in subtitle mode, which needs it."""
+    subtitle = command.mode is JobMode.SUBTITLE
+    text = command.text.strip()
+    if not text:
+        raise DomainError(ErrorType.INVALID_INPUT, "text is required")
+    if not subtitle:
+        _reject_ass_outside_subtitle_mode(text, command.source_filename)
+    if is_srt_document(text):
+        _reject_unreadable_timecode(text)
+    return text, detect_document_format(text) if subtitle else None
+
+
+def _fresh_run(job: Job, **changes: Any) -> Job:
+    """The job, queued again with the counters and the failure of its last run cleared."""
+    return replace(
+        job,
+        status=JobStatus.QUEUED,
+        error_type=None,
+        message=None,
+        error_stage=None,
+        chunk_current=0,
+        chunk_total=0,
+        recovery_attempts=0,
+        run_count=0,
+        stalled_runs=0,
+        continue_requested=False,
+        progress_marker=0,
+        run_baseline_marker=0,
+        handled_rq_id=None,
+        **changes,
+    )
 
 
 def _effective_engine(job: Job, default_engine: str) -> str:

@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     )
 
     redis_url: str = Field(default="redis://localhost:6379/0")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     storage_path: Path = Field(default=Path("storage"))
     output_bitrate_kbps: int = Field(default=128)
     max_upload_bytes: int = Field(default=52_428_800, ge=1)
@@ -136,6 +137,8 @@ class Settings(BaseSettings):
     retry_rate_limit_max_attempts: int = Field(default=6, ge=1)
     retry_rate_limit_backoff_seconds: float = Field(default=5.0, ge=0.0)
     max_recovery_attempts: int = Field(default=3, ge=1)
+    # How often a worker looks for jobs whose queue entry was lost. 0 turns that off.
+    reconcile_interval_seconds: int = Field(default=60, ge=0)
     rq_job_timeout_seconds: int = Field(default=1800, ge=1)
     # None: derive a budget strictly below the RQ timeout (timeout - 120, floor 60).
     job_run_budget_seconds: float | None = Field(default=None, gt=0)
@@ -155,6 +158,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip().lower()
         return value
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: object) -> object:
+        return value.strip().upper() if isinstance(value, str) else value
 
     @field_validator("job_run_budget_seconds", mode="before")
     @classmethod

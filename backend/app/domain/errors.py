@@ -30,3 +30,17 @@ class DomainError(Exception):
         self.error_type = error_type
         self.message = message
         self.retry_after_seconds = retry_after_seconds
+
+
+class NotFoundError(DomainError):
+    """The job or chapter does not exist."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(ErrorType.INVALID_INPUT, message)
+
+
+class ConflictError(DomainError):
+    """The request is valid, but not in the current state of the job."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(ErrorType.INVALID_INPUT, message)

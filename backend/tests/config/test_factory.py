@@ -836,3 +836,34 @@ def test_subtitle_orchestrator_does_not_build_tts(
     assert orchestrator is not None
     with pytest.raises(UnknownProviderError):
         build_orchestrator(settings, for_mode=JobMode.TRANSLATE)
+
+
+def test_nllb_stays_the_default_where_its_packages_are_not_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The API image has no transformers. The worker does the translation and has them."""
+    from app.config.factory import build_available_translation_profiles
+
+    monkeypatch.setattr("app.config.factory._nllb_available", lambda: False)
+    settings = Settings(_env_file=None, translation_provider="nllb", gemini_api_key="valid-key")
+    profiles = build_available_translation_profiles(settings)
+    assert [p.id for p in profiles if p.is_default] == ["nllb-600m"]
+
+
+def test_nllb_is_not_offered_when_it_is_neither_installed_nor_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config.factory import build_available_translation_profiles
+
+    monkeypatch.setattr("app.config.factory._nllb_available", lambda: False)
+    settings = Settings(_env_file=None, translation_provider="gemini", gemini_api_key="valid-key")
+    profiles = build_available_translation_profiles(settings)
+    assert not any(p.provider == "nllb" for p in profiles)
+
+
+def test_fake_profile_lists_every_language_the_fake_provider_translates() -> None:
+    from app.config.factory import build_available_translation_profiles
+    from app.providers.translation.fake import FakeTranslationProvider
+
+    [profile] = build_available_translation_profiles(Settings(_env_file=None))
+    assert set(profile.supported_languages) == set(FakeTranslationProvider().supported_languages())

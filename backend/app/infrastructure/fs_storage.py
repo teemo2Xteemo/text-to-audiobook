@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import uuid
@@ -17,6 +18,9 @@ class FilesystemJobStorage:
         self._root = root
 
     async def write_source(self, job_id: str, text: str) -> None:
+        await asyncio.to_thread(self._write_source, job_id, text)
+
+    def _write_source(self, job_id: str, text: str) -> None:
         directory = self._job_dir(job_id)
         destination = directory / _SOURCE_FILENAME
         tmp = destination.with_name(f".{_SOURCE_FILENAME}.{uuid.uuid4().hex}.tmp")

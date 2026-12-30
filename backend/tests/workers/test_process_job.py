@@ -637,12 +637,23 @@ def test_boot_recovers_then_listens(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(
         "app.workers.runner.Settings", lambda **_: Settings(_env_file=None, storage_path=tmp_path)
     )
+
+    class _Watcher:
+        def terminate(self) -> None:
+            stopped.append(list(listened))
+
+        def join(self, timeout: float) -> None:
+            pass
+
+    stopped: list[list[bool]] = []
+    monkeypatch.setattr("app.workers.runner.reconciler.start", lambda _settings: _Watcher())
     monkeypatch.setattr("app.workers.runner.build_job_service", lambda _: _Service())
     monkeypatch.setattr("app.workers.runner._listen", lambda settings: listened.append(True))
 
     boot()
     assert recovered == ["ok"]
     assert listened == [True]
+    assert stopped == [[True]]
 
 
 def test_listen_uses_settings_timeout_and_failure_handler(
