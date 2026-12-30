@@ -59,6 +59,9 @@ def parse_tts_default_voice_by_language(value: object) -> dict[str, str]:
 TEXT_NORMALIZER_PROVIDERS = frozenset({"none", "groq", "openrouter"})
 
 
+WORKER_QUEUES = frozenset({"jobs", "exports"})
+
+
 class Settings(BaseSettings):
     """Runtime settings loaded from the environment. No secrets belong in source."""
 
@@ -74,6 +77,7 @@ class Settings(BaseSettings):
     storage_path: Path = Field(default=Path("storage"))
     output_bitrate_kbps: int = Field(default=128)
     max_upload_bytes: int = Field(default=52_428_800, ge=1)
+    job_create_rate_per_minute: int = Field(default=30, ge=1)
     translation_provider: str = Field(default="fake")
     tts_provider: str = Field(default="fake")
     # Comma list of extra engines a job may pin; the default engine is always allowed.
@@ -95,11 +99,14 @@ class Settings(BaseSettings):
     vieneu_max_concurrency: int = Field(default=1, ge=1)
     vieneu_precision: Literal["fp32", "int8"] = Field(default="fp32")
     worker_concurrency: int = Field(default=1, ge=1)
+    # Queues this worker serves, first one first. ``exports`` holds the M4B builds.
+    worker_queues: str = Field(default="jobs,exports")
     chunk_translation_concurrency: int = Field(default=2, ge=1)
     chunk_tts_concurrency: int = Field(default=2, ge=1)
     chunk_max_chars: int = Field(default=1200, ge=100)
     edge_tts_max_chars: int = Field(default=500, ge=50)
     edge_tts_timeout_seconds: float = Field(default=90.0, gt=0)
+    edge_tts_max_concurrency: int = Field(default=2, ge=1)
     nllb_model_id: str = Field(default="facebook/nllb-200-distilled-600M", min_length=1)
     ollama_base_url: str = Field(default="http://127.0.0.1:11434")
     ollama_translation_model: str = Field(default="translategemma:4b", min_length=1)
@@ -149,6 +156,8 @@ class Settings(BaseSettings):
     # Shared cache limits. 0 turns that limit off.
     cache_ttl_days: int = Field(default=14, ge=0)
     cache_max_bytes: int = Field(default=10_737_418_240, ge=0)
+    # Delete a finished or failed job with its audio after this many days. 0 keeps all.
+    job_ttl_days: int = Field(default=0, ge=0)
 
     @field_validator(
         "tts_fallback_engine", "tts_fallback_scope", "chapter_failure_mode", mode="before"
@@ -194,6 +203,18 @@ class Settings(BaseSettings):
             self.rq_job_timeout_seconds,
             self.job_run_budget_seconds,
         )
+
+    @field_validator("worker_queues")
+    @classmethod
+    def worker_queues_known(cls, value: str) -> str:
+        names = [name.strip().lower() for name in value.split(",") if name.strip()]
+        if not names or not set(names) <= WORKER_QUEUES:
+            raise ValueError(f"WORKER_QUEUES must be a comma list of {sorted(WORKER_QUEUES)}")
+        return ",".join(dict.fromkeys(names))
+
+    @property
+    def worker_queue_names(self) -> tuple[str, ...]:
+        return tuple(self.worker_queues.split(","))
 
     @property
     def text_normalization_enabled(self) -> bool:

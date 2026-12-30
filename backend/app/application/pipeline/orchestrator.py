@@ -70,7 +70,7 @@ from app.application.pipeline.subtitle_sentences import (
     group_sentences,
     split_long_line,
 )
-from app.application.pipeline.timeline import schedule_srt_timeline
+from app.application.pipeline.timeline import ScheduledItem, schedule_srt_timeline
 from app.application.pipeline.translate import translate_chunk
 from app.application.pipeline.tts import select_voice, synthesize_chunk
 from app.domain.audio import TTSSettings
@@ -209,6 +209,7 @@ class PipelineOrchestrator:
         max_job_runs: int = 500,
         continue_past_failed_chapters: bool = False,
         prune_chunk_audio: bool = False,
+        stop_requested: Callable[[], bool] | None = None,
     ) -> None:
         self._translation = translation
         self._tts = tts
@@ -236,6 +237,8 @@ class PipelineOrchestrator:
         self._max_stalled_runs = max(1, max_stalled_runs)
         self._max_job_runs = max(1, max_job_runs)
         self._prune_chunk_audio = prune_chunk_audio
+        # True once the worker is shutting down. The run then ends like at its budget.
+        self._stop_requested = stop_requested or (lambda: False)
         self._deadline: float | None = None
         self._budget_window: float | None = None
         self._run_baseline = 0
@@ -394,7 +397,7 @@ class PipelineOrchestrator:
             await self._merge_replaced(job, chunks, workspace, checkpoints, manifest, store)
             return ChapterRun.READY
         except _BudgetYield:
-            if checkpoints.entry_count() > self._run_baseline:
+            if self._stop_requested() or checkpoints.entry_count() > self._run_baseline:
                 return ChapterRun.YIELDED
             error = DomainError(ErrorType.TIMEOUT, "no progress in one run")
         except DomainError as exc:
@@ -810,9 +813,7 @@ class PipelineOrchestrator:
                 chunk_text = tc.text
             translated_timed_chunks.append(replace(tc, text=chunk_text))
 
-        durations_ms: list[int] = []
-        speech_wav_paths: list[Path] = []
-        for chunk in chunks:
+        async def _speech_wav(chunk: Chunk) -> tuple[Path, int]:
             speech_norm_path = workspace / "audio" / f"{chunk.id}.normalized.{ext}"
             # Not ``{chunk.id}.wav``: in a WAV job that is the raw voice file.
             speech_wav = workspace / "audio" / f"{chunk.id}.speech.wav"
@@ -823,9 +824,11 @@ class PipelineOrchestrator:
                     output_format=OutputFormat.WAV,
                     bitrate_kbps=job.output_bitrate_kbps,
                 )
-            dur = await self._audio.get_duration_ms(speech_wav)
-            durations_ms.append(dur)
-            speech_wav_paths.append(speech_wav)
+            return speech_wav, await self._audio.get_duration_ms(speech_wav)
+
+        speech = await self._map_audio(job, chunks, _speech_wav)
+        speech_wav_paths = [path for path, _ in speech]
+        durations_ms = [duration for _, duration in speech]
 
         try:
             schedule = schedule_srt_timeline(translated_timed_chunks, durations_ms)
@@ -836,38 +839,36 @@ class PipelineOrchestrator:
 
         silence_dir = workspace / "silence"
         silence_dir.mkdir(parents=True, exist_ok=True)
-        merge_sources: list[Path] = []
         speech_durations: dict[int, int] = {}
 
-        for idx, item in enumerate(schedule.items):
+        async def _timeline_item(numbered: tuple[int, ScheduledItem]) -> Path:
+            position, item = numbered
             if item.is_silence:
-                silence_path = silence_dir / f"silence_{idx}.wav"
+                silence_path = silence_dir / f"silence_{position}.wav"
                 await self._audio.generate_silence(
                     item.duration_ms,
                     silence_path,
                     output_format=OutputFormat.WAV,
                     bitrate_kbps=job.output_bitrate_kbps,
                 )
-                merge_sources.append(silence_path)
-            else:
-                assert item.chunk_index is not None
-                chunk_id = chunks[item.chunk_index].id
-                speech_wav = speech_wav_paths[item.chunk_index]
-                if item.tempo_factor != 1.0:
-                    tempo_path = workspace / "audio" / f"{chunk_id}.tempo.wav"
-                    await self._audio.adjust_tempo(
-                        speech_wav,
-                        tempo_path,
-                        item.tempo_factor,
-                        output_format=OutputFormat.WAV,
-                        bitrate_kbps=job.output_bitrate_kbps,
-                    )
-                    actual_dur = await self._audio.get_duration_ms(tempo_path)
-                    speech_durations[item.chunk_index] = actual_dur
-                    merge_sources.append(tempo_path)
-                else:
-                    speech_durations[item.chunk_index] = item.duration_ms
-                    merge_sources.append(speech_wav)
+                return silence_path
+            assert item.chunk_index is not None
+            speech_wav = speech_wav_paths[item.chunk_index]
+            if item.tempo_factor == 1.0:
+                speech_durations[item.chunk_index] = item.duration_ms
+                return speech_wav
+            tempo_path = workspace / "audio" / f"{chunks[item.chunk_index].id}.tempo.wav"
+            await self._audio.adjust_tempo(
+                speech_wav,
+                tempo_path,
+                item.tempo_factor,
+                output_format=OutputFormat.WAV,
+                bitrate_kbps=job.output_bitrate_kbps,
+            )
+            speech_durations[item.chunk_index] = await self._audio.get_duration_ms(tempo_path)
+            return tempo_path
+
+        merge_sources = await self._map_audio(job, list(enumerate(schedule.items)), _timeline_item)
 
         if not merge_sources:
             raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "audio merge failed")
@@ -1816,6 +1817,29 @@ class PipelineOrchestrator:
             files.update({chunk.id: chapter_file for chunk in owned})
         return files
 
+    async def _map_audio[T, R](
+        self, job: Job, items: list[T], work: Callable[[T], Awaitable[R]]
+    ) -> list[R]:
+        """``work`` for every item, a few at a time, with the results in order.
+
+        Only a worker shutdown ends it early. It writes no checkpoints, so a yield at
+        the run budget would count as a run without progress.
+        """
+        results: list[R] = []
+        for start in range(0, len(items), self._tts_concurrency):
+            if self._stop_requested():
+                raise _BudgetYield(job)
+            batch = items[start : start + self._tts_concurrency]
+            tasks = [asyncio.ensure_future(work(item)) for item in batch]
+            try:
+                results.extend(await asyncio.gather(*tasks))
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+        return results
+
     async def _drain_chunk_queue(
         self,
         queue: asyncio.Queue[Chunk],
@@ -1855,6 +1879,8 @@ class PipelineOrchestrator:
         return await self._advance(job, JobStatus.MERGING)
 
     def _budget_exhausted(self) -> bool:
+        if self._stop_requested():
+            return True
         deadline = self._deadline
         return deadline is not None and time.monotonic() >= deadline
 
@@ -1910,6 +1936,10 @@ class PipelineOrchestrator:
         if marker > self._run_baseline:
             stalled = 0
             recovery = 0
+        elif self._stop_requested():
+            # The server stopped this run, so it says nothing about the job.
+            stalled = current.stalled_runs
+            recovery = current.recovery_attempts
         else:
             stalled = current.stalled_runs + 1
             recovery = current.recovery_attempts

@@ -465,6 +465,8 @@ const ERROR_SUMMARY_MAP: Record<string, string> = {
   STORAGE_FAILED: "Failed to store or retrieve audio file.",
 };
 
+const REQUEST_LIMIT_SUMMARY = "Too many requests. Please wait a minute and try again.";
+
 export function friendlyError(
   errorType: string | null | undefined,
   message: string | null | undefined,
@@ -477,7 +479,11 @@ export function friendlyError(
     normType === "TRANSLATION_FAILED" && normMessage.startsWith("text normalization");
   const isTtsRejection =
     normType === "INVALID_INPUT" && normMessage.startsWith("tts provider rejected");
+  // Our own request limit, not the voice service's.
+  const isRequestLimit =
+    normType === "PROVIDER_RATE_LIMIT" && /^Too many (new jobs|preview requests)/.test(normMessage);
   const summary =
+    (isRequestLimit && REQUEST_LIMIT_SUMMARY) ||
     (isNormalization && NORMALIZATION_FAILED_SUMMARY) ||
     (isTtsRejection && TTS_REJECTED_SUMMARY) ||
     ERROR_SUMMARY_MAP[normType] ||

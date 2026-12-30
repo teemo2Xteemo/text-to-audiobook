@@ -260,3 +260,14 @@ def test_log_level_accepts_any_case_and_rejects_unknown_names() -> None:
     assert Settings(_env_file=None, log_level=" debug ").log_level == "DEBUG"
     with pytest.raises(ValidationError):
         Settings(_env_file=None, log_level="chatty")
+
+
+def test_worker_queues_are_parsed_and_unknown_names_rejected() -> None:
+    assert Settings(_env_file=None).worker_queue_names == ("jobs", "exports")
+    assert Settings(_env_file=None, worker_queues=" Exports , exports").worker_queue_names == (
+        "exports",
+    )
+    # A typo would leave a worker that serves nothing.
+    for value in ("job", "", ","):
+        with pytest.raises(ValidationError, match="WORKER_QUEUES"):
+            Settings(_env_file=None, worker_queues=value)

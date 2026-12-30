@@ -73,6 +73,8 @@ async def create_job(
     settings: Settings = Depends(get_settings),
     service: JobService = Depends(get_job_service),
 ) -> JobCreatedResponse:
+    # Before the body is read: a rejected upload should cost nothing.
+    _create_rate_limiter(request).check(_client_host(request), settings.job_create_rate_per_minute)
     command = await parse_create_job(request, settings)
     job = await service.create(command)
     return JobCreatedResponse(job_id=job.id, status=job.status)
@@ -661,7 +663,8 @@ def truncate_preview_text(text: str, max_chars: int = 300) -> str:
 class InMemoryRateLimiter:
     """Thread-safe sliding window in-memory rate limiter per process / client host."""
 
-    def __init__(self) -> None:
+    def __init__(self, message: str) -> None:
+        self._message = message
         self._lock = threading.Lock()
         self._timestamps: dict[str, list[float]] = defaultdict(list)
 
@@ -672,10 +675,7 @@ class InMemoryRateLimiter:
             history = [t for t in self._timestamps[key] if t > window_start]
             if len(history) >= rate_per_minute:
                 self._timestamps[key] = history
-                raise DomainError(
-                    ErrorType.PROVIDER_RATE_LIMIT,
-                    "Too many preview requests, please try again shortly",
-                )
+                raise DomainError(ErrorType.PROVIDER_RATE_LIMIT, self._message)
             history.append(now)
             self._timestamps[key] = history
             if len(self._timestamps) > 10_000:
@@ -690,7 +690,20 @@ class InMemoryRateLimiter:
             self._timestamps.clear()
 
 
-_preview_rate_limiter = InMemoryRateLimiter()
+_preview_rate_limiter = InMemoryRateLimiter("Too many preview requests, please try again shortly")
+
+
+def _create_rate_limiter(request: Request) -> InMemoryRateLimiter:
+    existing = getattr(request.app.state, "create_rate_limiter", None)
+    if existing is None:
+        existing = InMemoryRateLimiter("Too many new jobs, please try again in a minute")
+        request.app.state.create_rate_limiter = existing
+    return existing
+
+
+def _client_host(request: Request) -> str:
+    # Behind nginx this is the browser, because uvicorn trusts its X-Forwarded-For.
+    return request.client.host if request.client else "unknown"
 
 
 @router.post("/api/tts/preview", response_model=TTSPreviewResponse)
@@ -708,8 +721,7 @@ async def tts_preview(
         raise DomainError(ErrorType.INVALID_INPUT, "voice is required")
     ensure_valid_speed(req.speed)
 
-    client_ip = request.client.host if request.client else "unknown"
-    _preview_rate_limiter.check(client_ip, settings.tts_preview_rate_per_minute)
+    _preview_rate_limiter.check(_client_host(request), settings.tts_preview_rate_per_minute)
 
     preview_text = truncate_preview_text(req.text.strip())
 

@@ -4,16 +4,18 @@ import asyncio
 import fcntl
 import logging
 import time
+from collections.abc import Callable
 from multiprocessing import Process
 
 from redis import Redis
-from rq import Queue, Worker
+from rq import Queue
 
 from app.config.factory import (
     ProviderConfigurationError,
     build_job_service,
     build_orchestrator,
     clean_cache_if_due,
+    delete_expired_jobs,
     settings_for_translation_pin,
     settings_for_tts_pin,
 )
@@ -23,30 +25,42 @@ from app.domain.errors import DomainError, ErrorType
 from app.domain.jobs import JobMode, is_terminal
 from app.infrastructure.fs_storage import FilesystemJobStorage
 from app.infrastructure.rq_queue import RQ_QUEUE_NAME
+from app.infrastructure.shutdown import DrainingWorker
 from app.workers import reconciler
 from app.workers.rq_failure import handle_work_horse_killed, handle_worker_exception
 
 logger = logging.getLogger(__name__)
 
+# Long enough for one chunk. Compose allows slightly more (``stop_grace_period``).
+_CHILD_STOP_SECONDS = 100
+
 
 def process_job(job_id: str) -> None:
     """Sync RQ entry: load job + source, run orchestrator, persist via JobStore."""
     asyncio.run(_process_job_async(job_id))
-    clean_cache_if_due(Settings())
+    clean_storage(Settings())
 
 
 def boot() -> None:
     settings = Settings()
     configure_logging(settings.log_level)
-    asyncio.run(_recover_async(settings))
-    clean_cache_if_due(settings)
-    watcher = reconciler.start(settings)
+    watcher = None
+    if RQ_QUEUE_NAME in settings.worker_queue_names:
+        # Once per stack: an exports-only worker must not count crash recoveries twice.
+        asyncio.run(_recover_async(settings))
+        clean_storage(settings)
+        watcher = reconciler.start(settings)
     try:
         _listen(settings)
     finally:
         if watcher is not None:
             watcher.terminate()
             watcher.join(timeout=5)
+
+
+def clean_storage(settings: Settings) -> None:
+    clean_cache_if_due(settings)
+    delete_expired_jobs(settings)
 
 
 async def _process_job_async(job_id: str) -> None:
@@ -134,17 +148,22 @@ async def _recover_async(settings: Settings) -> list[str]:
     return await service.recover_in_progress()
 
 
-def _run_worker(settings: Settings) -> None:
+def _run_worker(settings: Settings, on_stop: Callable[[], None] | None = None) -> None:
     configure_logging(settings.log_level)  # A spawned child does not inherit it.
     connection = Redis.from_url(str(settings.redis_url))
     timeout = settings.rq_job_timeout_seconds
-    queues = [Queue(RQ_QUEUE_NAME, connection=connection, default_timeout=timeout)]
-    Worker(
+    queues = [
+        Queue(name, connection=connection, default_timeout=timeout)
+        for name in settings.worker_queue_names
+    ]
+    worker = DrainingWorker(
         queues,
         connection=connection,
         exception_handlers=[handle_worker_exception],
         work_horse_killed_handler=handle_work_horse_killed,
-    ).work()
+    )
+    worker.on_stop = on_stop
+    worker.work()
 
 
 def _listen(settings: Settings) -> None:
@@ -156,10 +175,18 @@ def _listen(settings: Settings) -> None:
         proc = Process(target=_run_worker, args=(settings,), daemon=True)
         proc.start()
         children.append(proc)
-    try:
-        _run_worker(settings)
-    finally:
-        for proc in children:
+    running = list(children)
+
+    def stop_children() -> None:
+        # Once each: RQ takes a second signal as an order to kill the running task.
+        while running:
+            proc = running.pop()
             if proc.is_alive():
                 proc.terminate()
-            proc.join(timeout=5)
+
+    try:
+        _run_worker(settings, stop_children)
+    finally:
+        stop_children()
+        for proc in children:
+            proc.join(timeout=_CHILD_STOP_SECONDS)

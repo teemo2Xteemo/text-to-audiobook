@@ -36,6 +36,12 @@ class QueueTask(StrEnum):
     M4B = "m4b"
 
 
+@dataclass(frozen=True)
+class QueueStats:
+    workers: int
+    waiting: int
+
+
 class SrtTiming(StrEnum):
     """How narrate mode voices subtitles: one continuous read, or on the cue timeline."""
 

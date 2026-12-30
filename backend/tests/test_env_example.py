@@ -67,11 +67,8 @@ def test_compose_is_cpu_only_with_worker_redis_healthcheck() -> None:
     assert "OLLAMA_BASE_URL" in text
     assert "OLLAMA_TRANSLATION_MODEL" in text
     assert "OLLAMA_HTTP_TIMEOUT_SECONDS" in text
-    assert body.count("OLLAMA_BASE_URL: ${OLLAMA_BASE_URL") == 2
-    assert body.count("OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL") == 2
-    assert body.count("OLLAMA_HTTP_TIMEOUT_SECONDS: ${OLLAMA_HTTP_TIMEOUT_SECONDS") == 2
     assert body.count("host.docker.internal:host-gateway") == 2
-    assert body.count("OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}") == 2
+    assert body.count("OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}") == 1
 
 
 def _assignment_value(text: str, name: str) -> str:
@@ -118,8 +115,7 @@ def test_compose_worker_wires_max_recovery_attempts() -> None:
     assert body.count("JOB_RUN_BUDGET_SECONDS: ${JOB_RUN_BUDGET_SECONDS:-}") == 1
     assert body.count("MAX_STALLED_RUNS: ${MAX_STALLED_RUNS:-3}") == 1
     assert body.count("MAX_JOB_RUNS: ${MAX_JOB_RUNS:-500}") == 1
-    # The API enqueues the M4B build, so it needs the limit as much as the worker does.
-    assert body.count("M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}") == 2
+    assert body.count("M4B_BUILD_TIMEOUT_SECONDS: ${M4B_BUILD_TIMEOUT_SECONDS:-14400}") == 1
 
 
 def test_log_level_is_documented_and_wired() -> None:
@@ -128,7 +124,37 @@ def test_log_level_is_documented_and_wired() -> None:
     env = ENV_EXAMPLE.read_text(encoding="utf-8")
     body = _compose_without_comments(COMPOSE.read_text(encoding="utf-8"))
     assert _assignment_value(env, "LOG_LEVEL") == Settings.model_fields["log_level"].default
-    assert body.count("LOG_LEVEL: ${LOG_LEVEL:-INFO}") == 2
+    assert body.count("LOG_LEVEL: ${LOG_LEVEL:-INFO}") == 1
+
+
+def _services(body: str) -> dict[str, str]:
+    tail = body.split("\nservices:\n")[1]
+    return dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", tail, flags=re.MULTILINE))
+
+
+def test_every_setting_reaches_the_containers() -> None:
+    """A setting that Compose does not pass on is silently ignored in ``.env``."""
+    from app.config.settings import Settings
+
+    body = _compose_without_comments(COMPOSE.read_text(encoding="utf-8"))
+    shared = body.split("x-app-env: &app-env\n")[1].split("\nx-")[0]
+    wired = dict(re.findall(r"^  (\w+): (.*)$", shared, flags=re.MULTILINE))
+    # Set per service, or read by no code.
+    expected = {name.upper() for name in Settings.model_fields} - {
+        "WORKER_QUEUES",
+        "ESTIMATE_TRANSLATION_EXPANSION",
+    }
+    assert set(wired) == expected
+    assert all(f"${{{name}:-" in value for name, value in wired.items())
+    services = _services(body)
+    for name in ("api", "worker", "worker-exports"):
+        assert "<<: *app-env\n" in services[name], name
+
+
+def test_exports_have_their_own_worker() -> None:
+    services = _services(_compose_without_comments(COMPOSE.read_text(encoding="utf-8")))
+    assert "WORKER_QUEUES: jobs\n" in services["worker"]
+    assert "WORKER_QUEUES: exports\n" in services["worker-exports"]
 
 
 def test_lost_work_is_found_again_without_a_manual_restart() -> None:
@@ -136,9 +162,13 @@ def test_lost_work_is_found_again_without_a_manual_restart() -> None:
     assert _assignment_value(env, "RECONCILE_INTERVAL_SECONDS") == "60"
     body = _compose_without_comments(COMPOSE.read_text(encoding="utf-8"))
     assert body.count("RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-60}") == 1
-    services = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", body, flags=re.MULTILINE))
-    for name in ("redis", "api", "worker", "frontend"):
+    services = _services(body)
+    for name in ("redis", "api", "frontend"):
         assert "    restart: unless-stopped\n" in services[name], name
+    shared_worker = body.split("x-worker: &worker\n")[1].split("\nservices:")[0]
+    assert "  restart: unless-stopped\n" in shared_worker
+    for name in ("worker", "worker-exports"):
+        assert "    <<: *worker\n" in services[name], name
     # The queue survives a Redis restart.
     assert 'command: ["redis-server", "--appendonly", "yes"]' in services["redis"]
     assert "- redis-data:/data" in services["redis"]
@@ -152,6 +182,5 @@ def test_cache_retention_is_documented_and_wired() -> None:
     assert _assignment_value(env, "CACHE_TTL_DAYS") == "14"
     assert _assignment_value(env, "CACHE_MAX_BYTES") == "10737418240"
     assert body.count("PRUNE_CHUNK_AUDIO: ${PRUNE_CHUNK_AUDIO:-true}") == 1
-    # Both clean the cache: the worker after a job, the API after a voice preview.
-    assert body.count("CACHE_TTL_DAYS: ${CACHE_TTL_DAYS:-14}") == 2
-    assert body.count("CACHE_MAX_BYTES: ${CACHE_MAX_BYTES:-10737418240}") == 2
+    assert body.count("CACHE_TTL_DAYS: ${CACHE_TTL_DAYS:-14}") == 1
+    assert body.count("CACHE_MAX_BYTES: ${CACHE_MAX_BYTES:-10737418240}") == 1

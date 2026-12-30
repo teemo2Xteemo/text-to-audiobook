@@ -2141,6 +2141,68 @@ def test_stalled_runs_fail_when_a_deadline_makes_no_checkpoint_progress(tmp_path
     assert second.continue_requested is False
 
 
+def test_worker_shutdown_ends_the_run_after_the_current_chunk(tmp_path: Path) -> None:
+    job = _job()
+    orchestrator, workspace, translation, *_ = _orchestrator(tmp_path, job=job, max_chars=20)
+    orchestrator._stop_requested = lambda: len(translation.calls) >= 1
+    stopped = _run(orchestrator, job, workspace, text=FIVE_SENTENCES)
+    assert stopped.status is JobStatus.TRANSLATING
+    assert stopped.continue_requested is True
+    done = len(translation.calls)
+    assert 1 <= done < 5
+
+    orchestrator._stop_requested = lambda: False
+    finished = _run(orchestrator, stopped, workspace, text=FIVE_SENTENCES)
+    assert finished.status is JobStatus.COMPLETED
+    assert len(translation.calls) == 5
+
+
+def test_worker_shutdown_is_not_a_run_without_progress(tmp_path: Path) -> None:
+    """Restarting the server a few times must not fail a job."""
+    job = _job()
+    orchestrator, workspace, *_ = _orchestrator(tmp_path, job=job, max_stalled_runs=1)
+    orchestrator._stop_requested = lambda: True
+    for _ in range(3):
+        job = _run(orchestrator, job, workspace)
+        assert job.status is not JobStatus.FAILED
+        assert (job.stalled_runs, job.recovery_attempts) == (0, 0)
+
+
+def test_map_audio_keeps_order_and_runs_a_few_at_a_time(tmp_path: Path) -> None:
+    job = _job()
+    orchestrator, *_ = _orchestrator(tmp_path, job=job)
+    orchestrator._tts_concurrency = 2
+    running = peak = 0
+
+    async def work(item: int) -> int:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.002 * (5 - item))
+        running -= 1
+        return item * 10
+
+    assert asyncio.run(orchestrator._map_audio(job, [0, 1, 2, 3, 4], work)) == [0, 10, 20, 30, 40]
+    assert peak == 2
+
+
+def test_map_audio_raises_the_original_error_and_stops_the_rest(tmp_path: Path) -> None:
+    job = _job()
+    orchestrator, *_ = _orchestrator(tmp_path, job=job)
+    orchestrator._tts_concurrency = 2
+    finished: list[int] = []
+
+    async def work(item: int) -> None:
+        if item == 0:
+            raise DomainError(ErrorType.AUDIO_PROCESSING_FAILED, "bad clip")
+        await asyncio.sleep(0.01)
+        finished.append(item)
+
+    with pytest.raises(DomainError, match="bad clip"):
+        asyncio.run(orchestrator._map_audio(job, [0, 1, 2, 3], work))
+    assert finished == []
+
+
 def test_max_job_runs_stops_continuation(tmp_path: Path) -> None:
     job = replace(_job(), run_count=1)
     orchestrator, workspace, *_ = _orchestrator(tmp_path, job=job, max_job_runs=1)

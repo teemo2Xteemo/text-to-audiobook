@@ -357,16 +357,16 @@ def test_long_silence_timeout_scales_and_short_silence_stays_bounded(
     asyncio.run(
         processor.generate_silence(
             1000,
-            tmp_path / "short.wav",
-            output_format=OutputFormat.WAV,
+            tmp_path / "short.mp3",
+            output_format=OutputFormat.MP3,
             bitrate_kbps=128,
         )
     )
     asyncio.run(
         processor.generate_silence(
             600_000,
-            tmp_path / "long.wav",
-            output_format=OutputFormat.WAV,
+            tmp_path / "long.mp3",
+            output_format=OutputFormat.MP3,
             bitrate_kbps=128,
         )
     )
@@ -487,3 +487,35 @@ def test_a_finished_ffmpeg_replaces_the_previous_file(
     assert artifact.path == destination
     assert destination.read_bytes() == b"new"
     assert list(destination.parent.glob("*.mp3")) == [destination]
+
+
+def test_wav_silence_and_duration_need_no_ffmpeg(tmp_path: Path) -> None:
+    import wave
+
+    processor = FFmpegAudioProcessor(
+        executable="/nonexistent/ffmpeg", ffprobe_executable="/nonexistent/ffprobe"
+    )
+    target = tmp_path / "gap.wav"
+
+    async def make(duration_ms: int) -> int:
+        await processor.generate_silence(
+            duration_ms, target, output_format=OutputFormat.WAV, bitrate_kbps=128
+        )
+        return await processor.get_duration_ms(target)
+
+    # Longer than one written block, and not a whole number of blocks.
+    assert asyncio.run(make(25_340)) == 25_340
+    with wave.open(str(target), "rb") as source:
+        assert not any(source.readframes(source.getnframes()))
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("damage", ["cut", "not-wav"])
+def test_wav_duration_does_not_trust_a_broken_file(tmp_path: Path, damage: str) -> None:
+    from app.infrastructure.ffmpeg_audio import _wav_duration_ms, _write_silent_wav
+
+    path = tmp_path / "clip.wav"
+    _write_silent_wav(path, 1000)
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2] if damage == "cut" else b"ID3 not a wav")
+    assert _wav_duration_ms(path) is None

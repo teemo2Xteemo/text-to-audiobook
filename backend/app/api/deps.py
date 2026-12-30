@@ -7,11 +7,12 @@ from app.config.factory import (
     build_capabilities_service,
     build_job_service,
     build_language_detector,
+    build_queue_monitor,
     build_tts_engines,
     build_tts_provider,
 )
 from app.config.settings import Settings
-from app.domain.ports import CacheStatsReader, LanguageDetector, TTSProvider
+from app.domain.ports import CacheStatsReader, LanguageDetector, QueueStatsReader, TTSProvider
 
 
 def get_settings(request: Request) -> Settings:
@@ -44,6 +45,15 @@ def get_cache_index(request: Request) -> CacheStatsReader:
         return existing
     created = build_cache_index(request.app.state.settings)
     request.app.state.cache_index = created
+    return created
+
+
+def get_queue_monitor(request: Request) -> QueueStatsReader:
+    existing = getattr(request.app.state, "queue_monitor", None)
+    if existing is not None:
+        return existing
+    created = build_queue_monitor(request.app.state.settings)
+    request.app.state.queue_monitor = created
     return created
 
 

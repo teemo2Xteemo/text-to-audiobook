@@ -94,6 +94,9 @@ class _Store:
     async def get(self, job_id: str) -> Job | None:
         return await self._disk.get_job(job_id)
 
+    async def delete(self, job_id: str) -> None:
+        await self._disk.delete_job(job_id)
+
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:

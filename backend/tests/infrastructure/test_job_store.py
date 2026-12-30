@@ -119,6 +119,8 @@ def test_dual_write_get_falls_back_when_redis_errors(tmp_path: Path) -> None:
     store = DualWriteJobStore(filesystem, cache)
     loaded = asyncio.run(store.get(job.id))
     assert loaded == job
+    # A Redis that hangs would make the caller wait a second time.
+    assert cache.save_calls == 0
 
 
 def test_dual_write_get_prefers_filesystem_queued_over_stale_failed_cache(

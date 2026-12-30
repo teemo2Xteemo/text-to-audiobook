@@ -41,6 +41,10 @@ Translation/TTS cache is **cross-job** filesystem content-addressed blobs (`stor
 
 Queue (Redis) + worker process. Bounded, **configurable** concurrency. Respect provider rate limits. Do not maximize parallelism by default.
 
+Two queues: `jobs` (pipeline, chapter retries) and `exports` (M4B). `WORKER_QUEUES` picks what a worker serves; only one that serves `jobs` recovers, reconciles, and cleans storage.
+
+On SIGTERM the worker ends the run at the next chunk (`app.infrastructure.shutdown`). That yield must not raise `stalled_runs` or `recovery_attempts`.
+
 Process entry is `python -m app.workers`: application recovers non-terminal jobs from `status.json`, then RQ listens. No pipeline stage loops and no `checkpoint.json` I/O in `app.workers`. `process_job` no-ops `COMPLETED` and `FAILED`.
 
 Job progress (`stage`, `chunk_current`, `chunk_total`) is persisted so `GET /api/jobs/{id}` can render the UI.

@@ -25,5 +25,8 @@ services:
       - ./backend/app:/app/app:ro
 
   worker:
+    # One worker for everything here, so `up redis api worker` also builds M4B files.
+    environment:
+      WORKER_QUEUES: jobs,exports
     volumes:
       - ./backend/app:/app/app:ro

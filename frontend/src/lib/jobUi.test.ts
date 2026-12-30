@@ -43,6 +43,12 @@ describe("jobUi", () => {
     );
   });
 
+  it("does not blame the voice service for the app's own request limit", () => {
+    expect(
+      friendlyError("PROVIDER_RATE_LIMIT", "Too many new jobs, please try again in a minute").summary,
+    ).toBe("Too many requests. Please wait a minute and try again.");
+  });
+
   it("filters voices by target language", () => {
     expect(voicesForTarget(voices, "ja-JP").map((voice) => voice.id)).toEqual(["fake-ja"]);
     expect(voicesForTarget(voices, "en-US").map((voice) => voice.id)).toEqual(["fake-en"]);

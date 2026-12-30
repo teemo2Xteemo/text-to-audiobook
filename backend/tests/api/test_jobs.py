@@ -1793,3 +1793,23 @@ def test_failed_status_names_the_stage_that_failed(
     asyncio.run(store.save(replace(job, status=JobStatus.FAILED, error_stage="generating_audio")))
     body = jobs_client.get(f"/api/jobs/{job.id}").json()
     assert body["error_stage"] == "generating_audio"
+
+
+def test_one_client_cannot_flood_the_queue(
+    tmp_path: Path,
+    memory: tuple[JobService, InMemoryJobStore, InMemorySourceStorage, InMemoryQueue],
+) -> None:
+    service, _, _, queue = memory
+    app = create_app(Settings(_env_file=None, storage_path=tmp_path, job_create_rate_per_minute=2))
+    app.state.job_service = service
+    with TestClient(app) as client:
+        assert [client.post("/api/jobs", json=VALID_BODY).status_code for _ in range(2)] == [
+            202,
+            202,
+        ]
+        rejected = client.post("/api/jobs", json=VALID_BODY)
+        assert rejected.status_code == 429
+        assert rejected.json()["error_type"] == "PROVIDER_RATE_LIMIT"
+    with TestClient(app, client=("192.0.2.7", 1)) as other:
+        assert other.post("/api/jobs", json=VALID_BODY).status_code == 202
+    assert len(queue.job_ids) == 3
